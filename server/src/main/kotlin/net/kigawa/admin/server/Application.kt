@@ -239,6 +239,19 @@ fun Application.module() {
             }
         }
 
+        // k8s-system#220: AlertmanagerからのWatchdog(dead man's switch) webhook。
+        // Keycloakトークンを持たないAlertmanagerが呼び出すため、共有シークレットで認証する。
+        // (issue #183のRBAC移行時にこのルートが落ち、Alertmanagerが404で通知失敗し続けた)
+        post("/api/watchdog/webhook") {
+            val secret = call.request.header(HttpHeaders.Authorization)?.removePrefix("Bearer ")?.trim()
+            if (!isValidWatchdogSecret(secret)) {
+                call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "invalid secret"))
+                return@post
+            }
+            recordWatchdogPing()
+            call.respond(HttpStatusCode.OK)
+        }
+
         // CI-facing broker: custom action -> admin-panel -> GitHub App. Authenticated with the
         // caller's own GitHub Actions OIDC token (verified against GitHub's published JWKS)
         // instead of a shared secret, so there is no static credential to distribute or leak.
@@ -335,8 +348,15 @@ fun Application.module() {
         }
 
         // 認証が必要なAPI(issue #183): Keycloakのclient role(viewer/operator/admin)で認可する。
-        // 認証方式が別の /health・/api/kobweb-status・/api/github-app/ci-token は外側に置く。
+        // 認証方式が別の /health・/api/kobweb-status・/api/github-app/ci-token・
+        // /api/watchdog/webhook は外側に置く。
         authenticate("keycloak") {
+            // k8s-system#220: ダッシュボードのWatchdogStatusCardが参照する最終ping時刻。
+            get("/api/watchdog/status") {
+                requireRole(AdminRole.VIEWER) ?: return@get
+                call.respond(fetchWatchdogStatus())
+            }
+
             get("/api/traffic") {
                 val principal = requireRole(AdminRole.VIEWER) ?: return@get
 
