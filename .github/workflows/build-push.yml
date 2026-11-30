@@ -14,7 +14,9 @@ concurrency:
 
 jobs:
   build-push:
-    runs-on: ubuntu-latest
+    # ubuntu-latest は ubuntu26.04 に移行し、kobwebExport が使う Playwright が
+    # chromium 未対応で落ちる。対応済みの 24.04 に固定する。
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       pull-requests: write

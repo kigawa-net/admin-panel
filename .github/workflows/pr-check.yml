@@ -81,7 +81,8 @@ jobs:
 
   site:
     name: site-release-export
-    runs-on: ubuntu-latest
+    # ubuntu-latest は ubuntu26.04 に移行し、Playwright が chromium 未対応で落ちる。
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout PR
         uses: actions/checkout@v4
