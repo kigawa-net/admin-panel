@@ -67,7 +67,7 @@ jobs:
         uses: docker/login-action@v3
         with:
           registry: harbor.kigawa.net
-          username: robot$kigawa-net
+          username: robot$forgejo-ci
           password: ${{ secrets.HARBOR_PASS }}
 
       - name: Build and push frontend
