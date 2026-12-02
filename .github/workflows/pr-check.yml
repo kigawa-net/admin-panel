@@ -100,6 +100,12 @@ jobs:
         with:
           gradle-version: '8.14.2'
 
+      # act イメージは最小構成で、kobwebExport が使う Playwright (Chromium) の
+      # 実行に必要な OS ライブラリが入っていない (GitHub のランナーには
+      # プリインストールされている)。ここで入れないと export が落ちる。
+      - name: Install Playwright OS dependencies
+        run: apt-get update -q && apt-get install -y -q libnspr4 libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libxkbcommon0 libasound2t64
+
       - name: Export Kobweb RELEASE site
         working-directory: site
         run: gradle kobwebExport -PkobwebExportLayout=STATIC -PkobwebBuildTarget=RELEASE --no-daemon
