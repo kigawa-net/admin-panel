@@ -56,11 +56,12 @@ jobs:
       # Existing CiTokenPolicyTest reads the repository from MariaDB. Provide
       # a disposable database and the same default policy as production seeding.
       # No production secrets or persistent databases are used by this job.
+      # NOTE: act (Forgejo runner) では job.services.<id>.id が空になるため
+      # docker exec は使えない。ジョブネットワーク上のホスト名で接続する。
       - name: Initialize test-only MariaDB schema and policy
-        env:
-          DB_CONTAINER: ${{ job.services.mariadb.id }}
         run: |
-          docker exec -i "$DB_CONTAINER" mariadb -uadmin_panel --password=ci_test admin_panel <<'SQL'
+          apt-get update -q && apt-get install -y -q mariadb-client
+          mariadb -h mariadb -P 3306 -uadmin_panel --password=ci_test admin_panel <<'SQL'
           CREATE TABLE IF NOT EXISTS ci_token_policy (
             caller_repository VARCHAR(255) PRIMARY KEY,
             allowed_owner VARCHAR(255) NOT NULL,
