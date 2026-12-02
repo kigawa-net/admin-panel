@@ -144,7 +144,7 @@ jobs:
             git commit -m "chore: update admin-panel image tag to main-$SOURCE_SHA"
             git push origin "$branch"
 
-            pr_json="$(api POST "/repos/${REPO}/pulls" "{"base":"main","head":"${branch}","title":"chore: update admin-panel image tag to main-${SOURCE_SHA}","body":"CIによる自動更新 (ビルド元: ${SOURCE_SHA})"}")" || { echo "PR create failed"; continue; }
+            pr_json="$(api POST "/repos/${REPO}/pulls" "{\"base\":\"main\",\"head\":\"${branch}\",\"title\":\"chore: update admin-panel image tag to main-${SOURCE_SHA}\",\"body\":\"CI auto-update ${SOURCE_SHA}\"}")" || { echo "PR create failed"; continue; }
             pr_num="$(printf '%s' "$pr_json" | sed -n 's/.*"number":\([0-9]*\).*/\1/p' | head -1)"
             if api POST "/repos/${REPO}/pulls/${pr_num}/merge" '{"Do":"squash","delete_branch_after_merge":true}'; then
               echo "Promoted main-$SOURCE_SHA"
