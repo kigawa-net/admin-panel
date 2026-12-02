@@ -22,15 +22,16 @@ jobs:
           MARIADB_USER: admin_panel
           MARIADB_PASSWORD: ci_test
           MARIADB_ROOT_PASSWORD: ci_root_test
-        ports:
-          - 3306:3306
+        # ports は付けない。runner の dind を複数ジョブで共有するため、
+        # ホストポートの publish は並列ジョブと競合する (Bind for 0.0.0.0:3306 failed)。
+        # 同じジョブネットワーク上のホスト名で接続する。
         options: >-
           --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval=10s
           --health-timeout=5s
           --health-retries=20
     env:
-      MARIADB_HOST: 127.0.0.1
+      MARIADB_HOST: mariadb
       MARIADB_PORT: '3306'
       MARIADB_DATABASE: admin_panel
       MARIADB_USER: admin_panel
