@@ -102,6 +102,8 @@ jobs:
       # Always base the manifest PR on the latest main, not the checkout SHA
       # from before the (potentially long-running) Docker build.
       - name: Promote image tag through a fresh manifest PR
+        # act の既定シェルでは bash 固有の記法で落ちるため bash を明示する。
+        shell: bash
         env:
           GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
           SOURCE_SHA: ${{ github.sha }}
@@ -131,7 +133,7 @@ jobs:
               exit 0
             fi
 
-            branch="chore/image-tag-${SOURCE_SHA:0:12}-${RUN_ID}-${RUN_ATTEMPT}-${attempt}"
+            branch="chore/image-tag-$(printf '%.12s' "$SOURCE_SHA")-${RUN_ID}-${RUN_ATTEMPT}-${attempt}"
             git checkout -B "$branch" origin/main
             sed -i "s|newTag:.*|newTag: main-$SOURCE_SHA|" k8s/overlays/production/kustomization.yaml
             if git diff --quiet -- k8s/overlays/production/kustomization.yaml; then
