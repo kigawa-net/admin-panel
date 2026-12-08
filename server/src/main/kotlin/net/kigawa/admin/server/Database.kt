@@ -60,6 +60,16 @@ internal fun initDatabaseSchema() {
                 )
                 """.trimIndent()
             )
+            // CI向けシークレット払い出しブローカーの呼び出し元リポジトリ別許可設定。
+            // ci_token_policy と同じ運用(管理画面CRUD+起動時シード)にする。
+            stmt.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ci_secret_policy (
+                    caller_repository VARCHAR(255) PRIMARY KEY,
+                    allowed_secrets TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
         }
     }
 }

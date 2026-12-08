@@ -72,10 +72,18 @@ jobs:
             id INT PRIMARY KEY,
             last_ping_at TIMESTAMP NOT NULL
           );
+          CREATE TABLE IF NOT EXISTS ci_secret_policy (
+            caller_repository VARCHAR(255) PRIMARY KEY,
+            allowed_secrets TEXT NOT NULL
+          );
           INSERT INTO ci_token_policy
             (caller_repository, allowed_owner, allowed_repositories, allowed_permissions)
           VALUES
             ('OneServerMC/RpgCore', 'OneServerMC', '["infra"]', '{"contents":"write"}');
+          INSERT INTO ci_secret_policy
+            (caller_repository, allowed_secrets)
+          VALUES
+            ('kigawa-net/ai-scheduler', '["harbor-ci-credentials"]');
           SQL
 
       - name: Test and package server
