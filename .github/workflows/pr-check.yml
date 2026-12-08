@@ -62,7 +62,13 @@ jobs:
         run: |
           if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi
           $SUDO apt-get update -q && $SUDO apt-get install -y -q mariadb-client
-          mariadb -h mariadb -P 3306 -uadmin_panel --password=ci_test admin_panel <<'SQL'
+          # runner差異吸収: serviceコンテナのホスト名解決が効かない環境があるため、
+          # ancestor イメージでコンテナを特定してIP直指定で接続する。
+          CID=$(docker ps -q --filter "ancestor=mariadb:11.4" | head -1)
+          if [ -z "$CID" ]; then echo "mariadb service container not found"; docker ps; exit 1; fi
+          DBHOST=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$CID")
+          if [ -z "$DBHOST" ]; then echo "could not resolve mariadb container IP"; exit 1; fi
+          mariadb -h "$DBHOST" -P 3306 -uadmin_panel --password=ci_test admin_panel <<'SQL'
           CREATE TABLE IF NOT EXISTS ci_token_policy (
             caller_repository VARCHAR(255) PRIMARY KEY,
             allowed_owner VARCHAR(255) NOT NULL,
