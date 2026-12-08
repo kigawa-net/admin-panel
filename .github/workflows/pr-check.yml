@@ -60,7 +60,8 @@ jobs:
       # docker exec は使えない。ジョブネットワーク上のホスト名で接続する。
       - name: Initialize test-only MariaDB schema and policy
         run: |
-          apt-get update -q && apt-get install -y -q mariadb-client
+          if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi
+          $SUDO apt-get update -q && $SUDO apt-get install -y -q mariadb-client
           mariadb -h mariadb -P 3306 -uadmin_panel --password=ci_test admin_panel <<'SQL'
           CREATE TABLE IF NOT EXISTS ci_token_policy (
             caller_repository VARCHAR(255) PRIMARY KEY,
@@ -114,7 +115,7 @@ jobs:
       # 実行に必要な OS ライブラリが入っていない (GitHub のランナーには
       # プリインストールされている)。ここで入れないと export が落ちる。
       - name: Install Playwright OS dependencies
-        run: apt-get update -q && apt-get install -y -q libnspr4 libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libxkbcommon0 libasound2t64
+        run: if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi; $SUDO apt-get update -q && $SUDO apt-get install -y -q libnspr4 libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libxkbcommon0 libasound2t64
 
       - name: Export Kobweb RELEASE site
         working-directory: site
