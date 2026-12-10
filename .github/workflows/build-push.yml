@@ -116,6 +116,17 @@ jobs:
           git config user.name "ci-bot"
           git config user.email "ci-bot@kigawa.net"
 
+          # GitHub Actions の checkout では origin=github のため、そのままでは
+          # Forgejo 上に昇格ブランチが存在せず PR 作成が失敗する。GIT_TOKEN
+          # (Forgejo の repo 書き込みトークン) が無い場合は自動昇格できない
+          # ので、警告して成功扱いで抜ける (手動昇格が必要)。
+          if [ -z "${GIT_TOKEN:-}" ]; then
+            echo "::warning::GIT_TOKEN が未設定のため manifest 自動昇格をスキップします。手動で k8s/overlays/production/kustomization.yaml の newTag を main-$SOURCE_SHA に更新してください。"
+            exit 0
+          fi
+          # Forgejo リモートへ昇格ブランチを直接 push する (origin は github)。
+          forgejo_remote="https://ci-bot:${GIT_TOKEN}@git.kigawa.net/kigawa-net/admin-panel.git"
+
           api() {
             local method="$1" path="$2" body="${3:-}"
             if [ -n "$body" ]; then
@@ -143,6 +154,9 @@ jobs:
             git add k8s/overlays/production/kustomization.yaml
             git commit -m "chore: update admin-panel image tag to main-$SOURCE_SHA"
             git push origin "$branch"
+            # Forgejo 側にも同じブランチを置く (Forgejo API の PR 作成は
+            # Forgejo 上の head ブランチを参照するため)。
+            git push "$forgejo_remote" "$branch" || { echo "Forgejo push failed"; continue; }
 
             pr_json="$(api POST "/repos/${REPO}/pulls" "{\"base\":\"main\",\"head\":\"${branch}\",\"title\":\"chore: update admin-panel image tag to main-${SOURCE_SHA}\",\"body\":\"CI auto-update ${SOURCE_SHA}\"}")" || { echo "PR create failed"; continue; }
             pr_num="$(printf '%s' "$pr_json" | sed -n 's/.*"number":\([0-9]*\).*/\1/p' | head -1)"
