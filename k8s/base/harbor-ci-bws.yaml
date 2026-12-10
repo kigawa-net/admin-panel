@@ -1,0 +1,18 @@
+apiVersion: k8s.bitwarden.com/v1
+kind: BitwardenSecret
+metadata:
+  name: admin-panel-harbor-ci-bws
+spec:
+  organizationId: "a2b57f3d-6e2b-4467-b499-b31e00bfd804"
+  secretName: admin-panel-harbor-ci
+  authToken:
+    secretName: bitwarden-sec
+    secretKey: token
+  map:
+    # CI向けHarbor認証情報。ai-schedulerのcd.ymlがbwsで直接読んでいるのと
+    # 同一エントリを再利用する。サーバー側はPOST /api/ci/secrets経由でのみ
+    # 許可された呼び出し元に払い出す。
+    - bwSecretId: "929d361e-e599-4b58-b173-b3e201004d0a" # Harbor user
+      secretKeyName: username
+    - bwSecretId: "13c66d3b-7eb6-4b58-b173-b3e2010057b1" # Harbor password
+      secretKeyName: password

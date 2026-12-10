@@ -17,3 +17,4 @@ resources:
   - mariadb-service.yaml
   - org-bws.yaml
   - watchdog-bws.yaml
+  - harbor-ci-bws.yaml

@@ -205,6 +205,7 @@ fun Application.module() {
     if (isDatabaseConfigured) {
         initDatabaseSchema()
         runBlocking { seedCiTokenPolicyIfEmpty() }
+        runBlocking { seedCiSecretPolicyIfEmpty() }
     }
 
     // MCP Serverのツール登録(issue #200)
@@ -345,6 +346,58 @@ fun Application.module() {
             )
             observeCiTokenDecision(true, "minted", claims, owner, request.repositories, request.permissions)
             call.respond(minted)
+        }
+
+        // CI-facing secret broker: same OIDC trust model as the ci-token broker above.
+        // Verifies the caller's own GitHub Actions OIDC token, checks the verified
+        // `repository` claim against ci_secret_policy, and returns secret bundle values.
+        // Secret VALUES are never logged — only bundle names and the decision.
+        post("/api/ci/secrets") {
+            val presented = call.request.header(HttpHeaders.Authorization)?.removePrefix("Bearer ")?.trim()
+            val claims = presented?.let { GithubActionsOidc.verify(httpClient, it, adminPanelActionsAudience) }
+            val callerRepository = claims?.repository
+            if (callerRepository.isNullOrBlank()) {
+                call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "invalid or missing OIDC token"))
+                return@post
+            }
+            observeConstraintMismatches(claims)
+            if (!isDatabaseConfigured) {
+                call.respond(HttpStatusCode.ServiceUnavailable, mapOf("error" to "CI secret policy database not configured"))
+                return@post
+            }
+            val request = call.receive<CiSecretRequestDto>()
+            val policyError = checkCiSecretRequest(
+                callerRepository = callerRepository,
+                requestedSecrets = request.secrets
+            )
+            if (policyError != null) {
+                logger.warn(
+                    "event=ci.secret.denied reason=policy_denied caller={} secrets={}",
+                    callerRepository, request.secrets
+                )
+                call.respond(HttpStatusCode.Forbidden, mapOf("error" to policyError))
+                return@post
+            }
+            val names = request.secrets.orEmpty()
+            val resolved = names.associateWith { getCiSecretBundle(it) }
+            val unconfigured = resolved.filterValues { it == null }.keys
+            if (unconfigured.isNotEmpty()) {
+                logger.warn(
+                    "event=ci.secret.denied reason=not_configured caller={} secrets={}",
+                    callerRepository, unconfigured.toList()
+                )
+                call.respond(
+                    HttpStatusCode.ServiceUnavailable,
+                    mapOf("error" to "secret bundle(s) not configured on broker: $unconfigured")
+                )
+                return@post
+            }
+            logger.info(
+                "event=ci.secret.minted caller={} secrets={}",
+                callerRepository, names
+            )
+            @Suppress("UNCHECKED_CAST")
+            call.respond(mapOf("secrets" to (resolved as Map<String, Map<String, String>>)))
         }
 
         // 認証が必要なAPI(issue #183): Keycloakのclient role(viewer/operator/admin)で認可する。
@@ -1123,6 +1176,63 @@ fun Application.module() {
                 auditLog(
                     principal,
                     operation = "ci-policy.delete",
+                    target = callerRepository,
+                    result = if (deleted) "accepted" else "failed"
+                )
+                if (deleted) {
+                    call.respond(HttpStatusCode.OK, mapOf("deleted" to "true"))
+                } else {
+                    call.respond(HttpStatusCode.NotFound, mapOf("error" to "not found"))
+                }
+            }
+
+            // ci-secretブローカーが参照する呼び出し元リポジトリ別許可設定
+            // (ci_secret_policy)の管理画面CRUD。管理者限定。ci-policy と同じ運用にする。
+            get("/api/ci/secret-policy") {
+                val principal = requireRole(AdminRole.ADMIN) ?: return@get
+                if (!isDatabaseConfigured) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, mapOf("error" to "CI secret policy database not configured"))
+                    return@get
+                }
+                call.respond(listCiSecretPolicies())
+            }
+
+            put("/api/ci/secret-policy/{callerRepository}") {
+                val principal = requireRole(AdminRole.ADMIN) ?: return@put
+                if (!isDatabaseConfigured) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, mapOf("error" to "CI secret policy database not configured"))
+                    return@put
+                }
+                val callerRepository = call.parameters["callerRepository"]
+                if (callerRepository.isNullOrBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to "missing callerRepository"))
+                    return@put
+                }
+                val request = call.receive<CiSecretPolicyEntryDto>()
+                if (request.callerRepository != callerRepository) {
+                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to "callerRepository mismatch"))
+                    return@put
+                }
+                upsertCiSecretPolicy(request)
+                auditLog(principal, operation = "ci-secret-policy.upsert", target = callerRepository, result = "accepted")
+                call.respond(request)
+            }
+
+            delete("/api/ci/secret-policy/{callerRepository}") {
+                val principal = requireRole(AdminRole.ADMIN) ?: return@delete
+                if (!isDatabaseConfigured) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, mapOf("error" to "CI secret policy database not configured"))
+                    return@delete
+                }
+                val callerRepository = call.parameters["callerRepository"]
+                if (callerRepository.isNullOrBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to "missing callerRepository"))
+                    return@delete
+                }
+                val deleted = deleteCiSecretPolicy(callerRepository)
+                auditLog(
+                    principal,
+                    operation = "ci-secret-policy.delete",
                     target = callerRepository,
                     result = if (deleted) "accepted" else "failed"
                 )
