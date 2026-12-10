@@ -14,6 +14,10 @@ concurrency:
 
 jobs:
   build-push:
+    # manifest 自動昇格の merge 自体は paths-ignore で除外しているが、
+    # push イベントの paths 評価が効かない場合の決定論的な二重防止として、
+    # tag-bump コミット直後の run はここで skip する(無限ループ防止。#242)。
+    if: "!startsWith(github.event.head_commit.message, 'chore: update admin-panel image tag')"
     # ubuntu-latest は ubuntu26.04 に移行し、kobwebExport が使う Playwright が
     # chromium 未対応で落ちる。対応済みの 24.04 に固定する。
     runs-on: ubuntu-24.04
