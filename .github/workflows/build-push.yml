@@ -30,6 +30,11 @@ jobs:
       # App認証を使わない。
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 昇格ステップはこの shallow clone から Forgejo へ branch を push する。
+          # fetch-depth: 1 のままだと "shallow update not allowed" で拒否され、
+          # manifest promotion が毎回失敗する。履歴全体を取得する。
+          fetch-depth: 0
 
 
       - name: Set up JDK 21

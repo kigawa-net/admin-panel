@@ -13,7 +13,9 @@ concurrency:
 jobs:
   server:
     name: server-test-build
-    runs-on: ubuntu-latest
+    # ubuntu-latest は ubuntu26.04(resolute) に移行し、既定の apt ソースに
+    # mariadb-client が無く schema 初期化が落ちる。site と同じ 24.04 に固定する。
+    runs-on: ubuntu-24.04
     services:
       mariadb:
         image: mariadb:11.4
