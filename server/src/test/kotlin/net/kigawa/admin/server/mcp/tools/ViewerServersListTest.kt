@@ -19,7 +19,9 @@ import kotlin.test.assertTrue
  *   (到達不能環境の CI でも決定的に検証できるのはこの経路)。
  */
 class ViewerServersListTest {
-    private val decodeJson = Json { ignoreUnknownKeys = true }
+    // formatServerStatusList は explicitNulls=false で encode するため、
+    // decode 側も欠落 null フィールドを許容する。
+    private val decodeJson = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
     private fun sampleStatuses() = ServerStatusListDto(
         servers = listOf(
