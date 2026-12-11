@@ -1,5 +1,6 @@
 package net.kigawa.admin.server.mcp
 
+import io.ktor.client.HttpClient
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.call
 import io.ktor.server.request.receive
@@ -51,7 +52,7 @@ object McpServerInstance {
         }
     }
 
-    fun initialize(githubInstallationQueries: GithubInstallationQueryService) {
-        getInstance().registerAllTools(githubInstallationQueries)
+    fun initialize(githubInstallationQueries: GithubInstallationQueryService, httpClient: HttpClient) {
+        getInstance().registerAllTools(githubInstallationQueries, httpClient)
     }
 }
