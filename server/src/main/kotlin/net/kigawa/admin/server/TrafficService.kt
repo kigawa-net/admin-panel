@@ -4,6 +4,8 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
 import io.ktor.http.URLBuilder
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -108,4 +110,25 @@ internal suspend fun queryRange(
         val value = pair.getOrNull(1)?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
         timestamp to value
     }
+}
+
+/**
+ * 物理ホスト(Proxmox rrddata)とK8sノード(cAdvisor/Prometheus)の利用量を
+ * 並列取得して束ねる (#225)。
+ *
+ * もともと `GET /api/infrastructure/resource-usage` の route 内にあった
+ * 合成処理で、REST と MCP (`infrastructure.resourceUsage.get`) で共有する。
+ */
+internal suspend fun fetchInfrastructureResourceUsage(rangeMinutes: Int): InfrastructureResourceUsageResponse {
+    val (physicalHosts, k8sNodes) = coroutineScope {
+        val physicalDeferred = async { fetchPhysicalHostUsage(rangeMinutes) }
+        val k8sDeferred = async { fetchNodeResourceUsageSeries(rangeMinutes) }
+        physicalDeferred.await() to k8sDeferred.await()
+    }
+
+    return InfrastructureResourceUsageResponse(
+        rangeMinutes = rangeMinutes,
+        physicalHosts = physicalHosts,
+        k8sNodes = k8sNodes
+    )
 }

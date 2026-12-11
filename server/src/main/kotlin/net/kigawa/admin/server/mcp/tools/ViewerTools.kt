@@ -9,12 +9,14 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.putJsonArray
 import net.kigawa.admin.server.AdminRole
+import net.kigawa.admin.server.InfrastructureResourceUsageResponse
 import net.kigawa.admin.server.InfrastructureTopologyDto
 import net.kigawa.admin.server.NetworkTopologyDto
 import net.kigawa.admin.server.OrganizationListDto
 import net.kigawa.admin.server.ServerStatusListDto
 import net.kigawa.admin.server.TrafficResponse
 import net.kigawa.admin.server.fetchInfrastructureHosts
+import net.kigawa.admin.server.fetchInfrastructureResourceUsage
 import net.kigawa.admin.server.fetchServerStatuses
 import net.kigawa.admin.server.listMyOrganizations
 import net.kigawa.admin.server.loadNetworkTopology
@@ -79,6 +81,13 @@ internal fun formatTraffic(traffic: TrafficResponse): String =
  */
 internal fun formatInfrastructure(topology: InfrastructureTopologyDto): String =
     mcpResultJson.encodeToString(InfrastructureTopologyDto.serializer(), topology)
+
+/**
+ * REST (`GET /api/infrastructure/resource-usage`) と共有する取得結果を
+ * MCP 応答テキスト化する。物理ホストとK8sノードの利用量時系列。
+ */
+internal fun formatResourceUsage(usage: InfrastructureResourceUsageResponse): String =
+    mcpResultJson.encodeToString(InfrastructureResourceUsageResponse.serializer(), usage)
 
 /**
  * Registers all MCP tools for viewer role.
@@ -198,7 +207,7 @@ fun McpServer.registerViewerTools(httpClient: HttpClient) {
 
     registerTool(McpTool(
         name = "infrastructure.resourceUsage.get",
-        description = "Get infrastructure resource usage metrics (currently unavailable: backend not connected)",
+        description = "Get infrastructure resource usage metrics (physical hosts and K8s nodes via shared fetchInfrastructureResourceUsage service)",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -211,8 +220,15 @@ fun McpServer.registerViewerTools(httpClient: HttpClient) {
         },
         requiredRole = AdminRole.VIEWER,
         handler = { context, args ->
-            val rangeMinutes = args?.get("rangeMinutes")?.intValue ?: 60
-            viewerDataUnavailable("infrastructure.resourceUsage.get")
+            // #225: REST GET /api/infrastructure/resource-usage と同じ取得処理・
+            // 範囲制限を共有する。
+            val rangeMinutes = args?.get("rangeMinutes")?.intValue?.coerceIn(15, 1440) ?: 60
+            CallToolResult(
+                content = listOf(ToolContent.Text(
+                    formatResourceUsage(fetchInfrastructureResourceUsage(rangeMinutes))
+                )),
+                isError = false
+            )
         }
     ))
 

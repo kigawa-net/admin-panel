@@ -32,8 +32,6 @@ import io.ktor.server.routing.routing
 import io.ktor.utils.io.writeStringUtf8
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -972,19 +970,7 @@ fun Application.module() {
                 val rangeMinutes =
                     call.request.queryParameters["rangeMinutes"]?.toIntOrNull()?.coerceIn(15, 1440) ?: 60
 
-                val (physicalHosts, k8sNodes) = coroutineScope<Pair<Map<String, PhysicalHostUsageDto>, Map<String, K8sNodeUsageDto>>> {
-                    val physicalDeferred = async { fetchPhysicalHostUsage(rangeMinutes) }
-                    val k8sDeferred = async { fetchNodeResourceUsageSeries(rangeMinutes) }
-                    physicalDeferred.await() to k8sDeferred.await()
-                }
-
-                call.respond(
-                    InfrastructureResourceUsageResponse(
-                        rangeMinutes = rangeMinutes,
-                        physicalHosts = physicalHosts,
-                        k8sNodes = k8sNodes
-                    )
-                )
+                call.respond(fetchInfrastructureResourceUsage(rangeMinutes))
             }
 
             // インフラのリソース使用量をグルーピングして集約した時系列(issue #147)。
