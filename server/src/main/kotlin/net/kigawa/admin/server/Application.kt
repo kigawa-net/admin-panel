@@ -63,19 +63,6 @@ internal val prometheusUrl =
 private val adminPanelActionsAudience =
     System.getenv("ADMIN_PANEL_ACTIONS_AUDIENCE") ?: "https://admin.kigawa.net"
 
-@Serializable
-data class TrafficPoint(
-    @SerialName("timestampSeconds") val timestampSeconds: Long,
-    @SerialName("rxBitsPerSecond") val rxBitsPerSecond: Double,
-    @SerialName("txBitsPerSecond") val txBitsPerSecond: Double
-)
-
-@Serializable
-data class TrafficResponse(
-    @SerialName("rangeMinutes") val rangeMinutes: Int,
-    @SerialName("series") val series: List<TrafficPoint>
-)
-
 /**
  * インフラのリソース利用量グラフ用レスポンス(issue #132)。
  * - physicalHosts: Proxmox rrddata による物理ホスト実使用量(CPU %, メモリ GiB)
@@ -134,24 +121,6 @@ data class ProtectedResourceMetadata(
     @SerialName("authorization_servers") val authorizationServers: List<String> = emptyList(),
     @SerialName("scopes_supported") val scopesSupported: List<String> = emptyList(),
     @SerialName("bearer_methods_supported") val bearerMethodsSupported: List<String> = emptyList(),
-)
-
-@Serializable
-private data class PrometheusQueryRangeResponse(
-    val status: String? = null,
-    val data: PrometheusData? = null
-)
-
-@Serializable
-private data class PrometheusData(
-    val resultType: String? = null,
-    val result: List<PrometheusResult> = emptyList()
-)
-
-@Serializable
-private data class PrometheusResult(
-    val metric: Map<String, String> = emptyMap(),
-    val values: List<JsonElement> = emptyList()
 )
 
 fun main() {
@@ -1284,67 +1253,6 @@ private suspend fun canManageOrganization(
     if (principal.roles.contains(AdminRole.ADMIN)) return true
     val members = listOrganizationMembers(client, orgId) ?: return false
     return members.members.any { it.id == principal.userId }
-}
-
-private suspend fun queryTraffic(client: HttpClient, rangeMinutes: Int): TrafficResponse {
-    val endSeconds = System.currentTimeMillis() / 1000
-    val startSeconds = endSeconds - rangeMinutes * 60L
-    // Aim for roughly one data point per step, capped to keep the response small.
-    val step = (rangeMinutes * 60 / 120).coerceAtLeast(15)
-
-    val rx = queryRange(
-        client,
-        query = "sum(rate(node_network_receive_bytes_total{device=\"wg0\"}[5m])) * 8",
-        start = startSeconds,
-        end = endSeconds,
-        step = step
-    )
-    val tx = queryRange(
-        client,
-        query = "sum(rate(node_network_transmit_bytes_total{device=\"wg0\"}[5m])) * 8",
-        start = startSeconds,
-        end = endSeconds,
-        step = step
-    )
-
-    val rxByTime = rx.toMap()
-    val txByTime = tx.toMap()
-    val timestamps = (rxByTime.keys + txByTime.keys).toSortedSet()
-
-    val series = timestamps.map { timestamp ->
-        TrafficPoint(
-            timestampSeconds = timestamp,
-            rxBitsPerSecond = rxByTime[timestamp] ?: 0.0,
-            txBitsPerSecond = txByTime[timestamp] ?: 0.0
-        )
-    }
-
-    return TrafficResponse(rangeMinutes = rangeMinutes, series = series)
-}
-
-private suspend fun queryRange(
-    client: HttpClient,
-    query: String,
-    start: Long,
-    end: Long,
-    step: Int
-): List<Pair<Long, Double>> {
-    val url = URLBuilder("$prometheusUrl/api/v1/query_range").apply {
-        parameters.append("query", query)
-        parameters.append("start", start.toString())
-        parameters.append("end", end.toString())
-        parameters.append("step", "${step}s")
-    }.buildString()
-
-    val response = client.get(url).body<PrometheusQueryRangeResponse>()
-    val firstSeries = response.data?.result?.firstOrNull() ?: return emptyList()
-
-    return firstSeries.values.mapNotNull { element ->
-        val pair = element.jsonArray
-        val timestamp = pair.getOrNull(0)?.jsonPrimitive?.doubleOrNull?.toLong() ?: return@mapNotNull null
-        val value = pair.getOrNull(1)?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
-        timestamp to value
-    }
 }
 
 /**
