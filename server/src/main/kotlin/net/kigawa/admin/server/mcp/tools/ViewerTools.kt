@@ -1,5 +1,6 @@
 package net.kigawa.admin.server.mcp.tools
 
+import io.ktor.client.HttpClient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -8,8 +9,10 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.putJsonArray
 import net.kigawa.admin.server.AdminRole
+import net.kigawa.admin.server.OrganizationListDto
 import net.kigawa.admin.server.ServerStatusListDto
 import net.kigawa.admin.server.fetchServerStatuses
+import net.kigawa.admin.server.listMyOrganizations
 import net.kigawa.admin.server.mcp.CallToolResult
 import net.kigawa.admin.server.mcp.McpServer
 import net.kigawa.admin.server.mcp.McpTool
@@ -29,7 +32,7 @@ internal fun viewerDataUnavailable(toolName: String): CallToolResult =
         isError = true,
     )
 
-private val serversListJson = Json {
+private val mcpResultJson = Json {
     ignoreUnknownKeys = true
     explicitNulls = false
 }
@@ -40,12 +43,23 @@ private val serversListJson = Json {
  * 機密値(トークン等)は ServerStatusListDto に含まれない。
  */
 internal fun formatServerStatusList(statuses: ServerStatusListDto): String =
-    serversListJson.encodeToString(ServerStatusListDto.serializer(), statuses)
+    mcpResultJson.encodeToString(ServerStatusListDto.serializer(), statuses)
 
 /**
- * Registers all MCP tools for viewer role
+ * REST (`GET /api/organizations/mine`) と共有する取得結果を MCP 応答テキスト化する。
+ * 自分が所属する組織のみで、他ユーザーの情報や秘密値は含まない。
  */
-fun McpServer.registerViewerTools() {
+internal fun formatOrganizationList(organizations: OrganizationListDto): String =
+    mcpResultJson.encodeToString(OrganizationListDto.serializer(), organizations)
+
+/**
+ * Registers all MCP tools for viewer role.
+ *
+ * 読み取り専用 tool のうち、REST と共有できる取得処理があるものは実データに接続する
+ * (#225)。外部サービスに依存するものは取得不可時に fail-closed を返す。
+ * MCP ハンドラから REST を HTTP で呼び直さず、service 層の関数を直接共有する。
+ */
+fun McpServer.registerViewerTools(httpClient: HttpClient) {
     registerTool(McpTool(
         name = "dashboard.get",
         description = "Get dashboard overview with key metrics (currently unavailable: backend not connected)",
@@ -151,14 +165,25 @@ fun McpServer.registerViewerTools() {
 
     registerTool(McpTool(
         name = "organizations.mine",
-        description = "Get organizations accessible to current user (currently unavailable: backend not connected)",
+        description = "Get organizations accessible to current user (via shared listMyOrganizations service)",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject { })
         },
         requiredRole = AdminRole.VIEWER,
         handler = { context, _ ->
-            viewerDataUnavailable("organizations.mine")
+            // #225: REST GET /api/organizations/mine と同じ取得処理を共有する。
+            // sub は JWT の sub クレーム由来(userinfo への依存なし。issue #183)。
+            // 取得できない場合は成功を偽装せず fail-closed を返す。
+            val organizations = listMyOrganizations(httpClient, context.principal.userId)
+            if (organizations == null) {
+                viewerDataUnavailable("organizations.mine")
+            } else {
+                CallToolResult(
+                    content = listOf(ToolContent.Text(formatOrganizationList(organizations))),
+                    isError = false
+                )
+            }
         }
     ))
 }

@@ -209,7 +209,7 @@ fun Application.module() {
     }
 
     // MCP Serverのツール登録(issue #200)
-    net.kigawa.admin.server.mcp.McpServerInstance.initialize(githubInstallationQueries)
+    net.kigawa.admin.server.mcp.McpServerInstance.initialize(githubInstallationQueries, httpClient)
 
     routing {
         get("/health") {
