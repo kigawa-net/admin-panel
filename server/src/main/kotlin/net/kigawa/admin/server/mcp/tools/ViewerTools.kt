@@ -1,5 +1,6 @@
 package net.kigawa.admin.server.mcp.tools
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -7,6 +8,8 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.putJsonArray
 import net.kigawa.admin.server.AdminRole
+import net.kigawa.admin.server.ServerStatusListDto
+import net.kigawa.admin.server.fetchServerStatuses
 import net.kigawa.admin.server.mcp.CallToolResult
 import net.kigawa.admin.server.mcp.McpServer
 import net.kigawa.admin.server.mcp.McpTool
@@ -25,6 +28,19 @@ internal fun viewerDataUnavailable(toolName: String): CallToolResult =
         )),
         isError = true,
     )
+
+private val serversListJson = Json {
+    ignoreUnknownKeys = true
+    explicitNulls = false
+}
+
+/**
+ * REST (`GET /api/servers`) と共有する取得結果を MCP 応答テキスト化する。
+ * 構造化 JSON のまま返し、MCP クライアント側で機械的に読めるようにする。
+ * 機密値(トークン等)は ServerStatusListDto に含まれない。
+ */
+internal fun formatServerStatusList(statuses: ServerStatusListDto): String =
+    serversListJson.encodeToString(ServerStatusListDto.serializer(), statuses)
 
 /**
  * Registers all MCP tools for viewer role
@@ -78,14 +94,25 @@ fun McpServer.registerViewerTools() {
 
     registerTool(McpTool(
         name = "servers.list",
-        description = "List all servers with their status (currently unavailable: backend not connected)",
+        description = "List all servers with their status (Kubernetes nodes via shared fetchServerStatuses service)",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject { })
         },
         requiredRole = AdminRole.VIEWER,
-        handler = { context, _ ->
-            viewerDataUnavailable("servers.list")
+        handler = { _, _ ->
+            // #225: REST GET /api/servers と同じ取得処理を共有する。
+            // クラスタ外・RBAC未反映などで取得できない場合は成功を偽装せず
+            // fail-closed (operation_unavailable) を返す。
+            val statuses = fetchServerStatuses()
+            if (statuses == null) {
+                viewerDataUnavailable("servers.list")
+            } else {
+                CallToolResult(
+                    content = listOf(ToolContent.Text(formatServerStatusList(statuses))),
+                    isError = false
+                )
+            }
         }
     ))
 
