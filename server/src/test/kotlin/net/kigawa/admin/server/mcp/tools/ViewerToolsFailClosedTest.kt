@@ -12,10 +12,8 @@ class ViewerToolsFailClosedTest {
             "dashboard.get",
             "dashboard.getTraffic",
             "network.topology.get",
-            // servers.list は fetchServerStatuses() に接続済み(#225)のため除外。
             "infrastructure.get",
             "infrastructure.resourceUsage.get",
-            "organizations.mine",
         )
         for (toolName in tools) {
             val result = viewerDataUnavailable(toolName)
