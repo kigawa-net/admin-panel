@@ -10,7 +10,6 @@ class ViewerToolsFailClosedTest {
     fun `viewer tools never invent healthy infrastructure or access lists`() {
         val tools = listOf(
             "dashboard.get",
-            "infrastructure.get",
             "infrastructure.resourceUsage.get",
         )
         for (toolName in tools) {

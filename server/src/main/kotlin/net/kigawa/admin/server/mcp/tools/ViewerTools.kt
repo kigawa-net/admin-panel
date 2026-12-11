@@ -9,10 +9,12 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.putJsonArray
 import net.kigawa.admin.server.AdminRole
+import net.kigawa.admin.server.InfrastructureTopologyDto
 import net.kigawa.admin.server.NetworkTopologyDto
 import net.kigawa.admin.server.OrganizationListDto
 import net.kigawa.admin.server.ServerStatusListDto
 import net.kigawa.admin.server.TrafficResponse
+import net.kigawa.admin.server.fetchInfrastructureHosts
 import net.kigawa.admin.server.fetchServerStatuses
 import net.kigawa.admin.server.listMyOrganizations
 import net.kigawa.admin.server.loadNetworkTopology
@@ -70,6 +72,13 @@ internal fun formatNetworkTopology(topology: NetworkTopologyDto): String =
  */
 internal fun formatTraffic(traffic: TrafficResponse): String =
     mcpResultJson.encodeToString(TrafficResponse.serializer(), traffic)
+
+/**
+ * REST (`GET /api/infrastructure`) と共有する取得結果を MCP 応答テキスト化する。
+ * Proxmox 未設定・到達不能時はフラグ付きの縮退応答になる(REST と同じ)。
+ */
+internal fun formatInfrastructure(topology: InfrastructureTopologyDto): String =
+    mcpResultJson.encodeToString(InfrastructureTopologyDto.serializer(), topology)
 
 /**
  * Registers all MCP tools for viewer role.
@@ -170,14 +179,20 @@ fun McpServer.registerViewerTools(httpClient: HttpClient) {
 
     registerTool(McpTool(
         name = "infrastructure.get",
-        description = "Get infrastructure overview (currently unavailable: backend not connected)",
+        description = "Get infrastructure overview (Proxmox hosts via shared fetchInfrastructureHosts service)",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject { })
         },
         requiredRole = AdminRole.VIEWER,
-        handler = { context, _ ->
-            viewerDataUnavailable("infrastructure.get")
+        handler = { _, _ ->
+            // #225: REST GET /api/infrastructure と同じ取得処理を共有する。
+            CallToolResult(
+                content = listOf(ToolContent.Text(
+                    formatInfrastructure(fetchInfrastructureHosts())
+                )),
+                isError = false
+            )
         }
     ))
 
