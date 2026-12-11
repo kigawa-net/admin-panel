@@ -12,9 +12,11 @@ import net.kigawa.admin.server.AdminRole
 import net.kigawa.admin.server.NetworkTopologyDto
 import net.kigawa.admin.server.OrganizationListDto
 import net.kigawa.admin.server.ServerStatusListDto
+import net.kigawa.admin.server.TrafficResponse
 import net.kigawa.admin.server.fetchServerStatuses
 import net.kigawa.admin.server.listMyOrganizations
 import net.kigawa.admin.server.loadNetworkTopology
+import net.kigawa.admin.server.queryTraffic
 import net.kigawa.admin.server.mcp.CallToolResult
 import net.kigawa.admin.server.mcp.McpServer
 import net.kigawa.admin.server.mcp.McpTool
@@ -63,6 +65,13 @@ internal fun formatNetworkTopology(topology: NetworkTopologyDto): String =
     mcpResultJson.encodeToString(NetworkTopologyDto.serializer(), topology)
 
 /**
+ * REST (`GET /api/traffic`) と共有する取得結果を MCP 応答テキスト化する。
+ * Prometheus の wg0 送受信レート時系列。引数は範囲分のみで秘密値を含まない。
+ */
+internal fun formatTraffic(traffic: TrafficResponse): String =
+    mcpResultJson.encodeToString(TrafficResponse.serializer(), traffic)
+
+/**
  * Registers all MCP tools for viewer role.
  *
  * 読み取り専用 tool のうち、REST と共有できる取得処理があるものは実データに接続する
@@ -85,7 +94,7 @@ fun McpServer.registerViewerTools(httpClient: HttpClient) {
 
     registerTool(McpTool(
         name = "dashboard.getTraffic",
-        description = "Get network traffic data (currently unavailable: backend not connected)",
+        description = "Get network traffic data (wg0 receive/transmit bitrate via shared queryTraffic service)",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -98,8 +107,14 @@ fun McpServer.registerViewerTools(httpClient: HttpClient) {
         },
         requiredRole = AdminRole.VIEWER,
         handler = { context, args ->
-            val rangeMinutes = args?.get("rangeMinutes")?.intValue ?: 60
-            viewerDataUnavailable("dashboard.getTraffic")
+            // #225: REST GET /api/traffic と同じ取得処理・範囲制限を共有する。
+            val rangeMinutes = args?.get("rangeMinutes")?.intValue?.coerceIn(5, 1440) ?: 60
+            CallToolResult(
+                content = listOf(ToolContent.Text(
+                    formatTraffic(queryTraffic(httpClient, rangeMinutes))
+                )),
+                isError = false
+            )
         }
     ))
 
