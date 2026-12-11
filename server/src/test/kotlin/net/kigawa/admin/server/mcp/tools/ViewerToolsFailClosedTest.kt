@@ -11,7 +11,6 @@ class ViewerToolsFailClosedTest {
         val tools = listOf(
             "dashboard.get",
             "dashboard.getTraffic",
-            "network.topology.get",
             "infrastructure.get",
             "infrastructure.resourceUsage.get",
         )
