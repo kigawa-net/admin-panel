@@ -9,10 +9,12 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.putJsonArray
 import net.kigawa.admin.server.AdminRole
+import net.kigawa.admin.server.NetworkTopologyDto
 import net.kigawa.admin.server.OrganizationListDto
 import net.kigawa.admin.server.ServerStatusListDto
 import net.kigawa.admin.server.fetchServerStatuses
 import net.kigawa.admin.server.listMyOrganizations
+import net.kigawa.admin.server.loadNetworkTopology
 import net.kigawa.admin.server.mcp.CallToolResult
 import net.kigawa.admin.server.mcp.McpServer
 import net.kigawa.admin.server.mcp.McpTool
@@ -51,6 +53,14 @@ internal fun formatServerStatusList(statuses: ServerStatusListDto): String =
  */
 internal fun formatOrganizationList(organizations: OrganizationListDto): String =
     mcpResultJson.encodeToString(OrganizationListDto.serializer(), organizations)
+
+/**
+ * REST (`GET /api/network-topology`) と共有する取得結果を MCP 応答テキスト化する。
+ * クラスタから収集できない場合は汎用フォールバックの静的トポロジーを返す
+ * (REST と同じ動作。捏造ではなく到達不能時の縮退表示)。
+ */
+internal fun formatNetworkTopology(topology: NetworkTopologyDto): String =
+    mcpResultJson.encodeToString(NetworkTopologyDto.serializer(), topology)
 
 /**
  * Registers all MCP tools for viewer role.
@@ -95,14 +105,27 @@ fun McpServer.registerViewerTools(httpClient: HttpClient) {
 
     registerTool(McpTool(
         name = "network.topology.get",
-        description = "Get network topology graph (currently unavailable: backend not connected)",
+        description = "Get network topology graph (Kubernetes nodes via shared loadNetworkTopology service; generic fallback when cluster is unreachable)",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject { })
         },
         requiredRole = AdminRole.VIEWER,
         handler = { context, _ ->
-            viewerDataUnavailable("network.topology.get")
+            // #225: REST GET /api/network-topology と同じ取得処理・組織スコープを共有する。
+            // 管理者は全ノード、それ以外は自分の所属組織のノードのみ。
+            val allowedOrgIds = if (context.principal.roles.contains(AdminRole.ADMIN)) {
+                null
+            } else {
+                listMyOrganizations(httpClient, context.principal.userId)
+                    ?.organizations?.map { it.id }?.toSet() ?: emptySet()
+            }
+            CallToolResult(
+                content = listOf(ToolContent.Text(
+                    formatNetworkTopology(loadNetworkTopology(httpClient, allowedOrgIds))
+                )),
+                isError = false
+            )
         }
     ))
 
