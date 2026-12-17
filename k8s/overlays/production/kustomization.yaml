@@ -8,9 +8,9 @@ namespace: kigawa-net-admin-panel
 
 images:
   - name: harbor.kigawa.net/library/admin-panel
-    newTag: main-f01dd40b758d602e114129ffe8d5eca7fbfb83af
+    newTag: main-6b0914623aab3867d4a408728523a3dc36b87e6a
   - name: harbor.kigawa.net/library/admin-panel-api
-    newTag: main-f01dd40b758d602e114129ffe8d5eca7fbfb83af
+    newTag: main-6b0914623aab3867d4a408728523a3dc36b87e6a
 
 patches:
   - path: replica-patch.yaml
