@@ -181,6 +181,10 @@ fun ResourceUsageSection(
  * 物理ホスト(ハードウェアの実消費)とK8sノード(ワークロードの消費)は別層の計測で、
  * K8sノードの多くは物理ホスト上のVMとして動いているため、**合算しない**。
  * 2つの層を並べて表示し、それぞれの使用率(使用量÷容量)で全体像を示す。
+ *
+ * 注意: 物理層のデータ源は Proxmox rrddata のため対象はProxmoxホストのみで、
+ * スタンドアロン物理ノードはK8s層(cAdvisor)側にしか現れない。タイトルと注記で
+ * この範囲の違いを明示する。
  */
 @Composable
 private fun FleetTotalsBlock(totals: FleetResourceTotals, rangeMinutes: Int) {
@@ -196,7 +200,7 @@ private fun FleetTotalsBlock(totals: FleetResourceTotals, rangeMinutes: Int) {
     Column(verticalArrangement = Arrangement.spacedBy(10.px)) {
         physical?.let { series ->
             FleetLayerCard(
-                title = "物理ホスト全体",
+                title = "物理ホスト全体(Proxmox)",
                 memberLabel = "${series.memberCount}台",
                 note = "Proxmoxホストの実消費(VM・コンテナ込み)",
                 cpuPoints = series.cpuCores,
@@ -222,6 +226,10 @@ private fun FleetTotalsBlock(totals: FleetResourceTotals, rangeMinutes: Int) {
         }
         SpanText(
             "※ 物理ホストとK8sノードは別層の計測のため合算していません(K8sノードの多くは物理ホスト上のVMで稼働)。",
+            modifier = Modifier.color(Colors.Gray).fontSize(FontSize.Small)
+        )
+        SpanText(
+            "※ 物理層の対象はProxmoxホストのみです。スタンドアロンで稼働する物理ノードはK8s層の計測に含まれます。",
             modifier = Modifier.color(Colors.Gray).fontSize(FontSize.Small)
         )
     }
