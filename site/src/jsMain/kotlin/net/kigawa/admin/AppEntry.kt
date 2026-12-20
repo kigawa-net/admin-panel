@@ -34,8 +34,9 @@ private fun describeThrown(value: dynamic): String {
         val len: Int = names.length
         for (i in 0 until len) {
             val key = names[i] as String
-            val propValue = try {
-                value[key]
+            val propValue: String = try {
+                val raw = value[key]
+                if (raw == null) "null" else raw.toString()
             } catch (e: Throwable) {
                 "<getter threw: ${e.message}>"
             }
