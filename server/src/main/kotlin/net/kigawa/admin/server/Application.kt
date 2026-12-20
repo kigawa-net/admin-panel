@@ -85,7 +85,9 @@ data class TrafficResponse(
 data class InfrastructureResourceUsageResponse(
     @SerialName("rangeMinutes") val rangeMinutes: Int,
     @SerialName("physicalHosts") val physicalHosts: Map<String, PhysicalHostUsageDto> = emptyMap(),
-    @SerialName("k8sNodes") val k8sNodes: Map<String, K8sNodeUsageDto> = emptyMap()
+    @SerialName("k8sNodes") val k8sNodes: Map<String, K8sNodeUsageDto> = emptyMap(),
+    /** サーバー全体(層ごと)の集約。詳細な内訳と同一レスポンスで返すため追加取得不要。 */
+    @SerialName("totals") val totals: FleetResourceTotals = FleetResourceTotals()
 )
 
 /** K8sノード1台分のグラフ用時系列(issue #132)。 */
@@ -1013,7 +1015,13 @@ fun Application.module() {
                     InfrastructureResourceUsageResponse(
                         rangeMinutes = rangeMinutes,
                         physicalHosts = physicalHosts,
-                        k8sNodes = k8sNodes
+                        k8sNodes = k8sNodes,
+                        // サーバー全体のサマリー(層ごとの合算)。内訳と同時に計算するため
+                        // フロントは追加のAPI呼び出しを増やさない。
+                        totals = FleetResourceTotals(
+                            physicalHosts = aggregatePhysicalHostTotals(physicalHosts),
+                            k8sNodes = aggregateK8sTotals(k8sNodes)
+                        )
                     )
                 )
             }
