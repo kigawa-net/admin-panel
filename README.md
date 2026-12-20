@@ -155,6 +155,9 @@ event=ci.token.observe decision=allow|deny reason=<理由コード> repository=<
   (応答の `totals` に `physicalHosts` / `k8sNodes` の2系列が入る。追加のAPI呼び出しはしない)
 - **物理ホスト全体**: Proxmox rrddata。CPUは百分率をコア数に換算してから合算する
   (ホストごとに分母のコア数が違うため、そのまま百分率を足すと意味が無い)。
+- **物理層の範囲**: データ源が Proxmox rrddata のため対象は**Proxmoxホストのみ**。
+  スタンドアロンで稼働する物理ノードは K8s 層(cAdvisor)側にしか現れない。
+  UI はタイトルに `(Proxmox)` を添え、注記でこの範囲の違いを明示する。
 - **K8sノード全体**: Prometheus(cAdvisor)。CPUはコア数、メモリはGiBで合算。
 - **2つを合算しない**: K8sノードの多くは物理ホスト上のVMとして動いており、合算すると
   同じハードウェアを2回数えてしまうため。物理側=ハードウェアの実消費、K8s側=ワークロードの
