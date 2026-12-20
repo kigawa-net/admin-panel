@@ -588,8 +588,8 @@ fun InfrastructurePage(accessToken: String, onBack: () -> Unit) {
                     SpanText("物理ホスト・ノードが見つかりませんでした", modifier = Modifier.color(Colors.Gray))
                 } else {
                     // リソース利用量グラフ(issue #132)。取得はページ側のLaunchedEffectで
-                    // ホスト一覧とは独立に1回だけ行い、ここでは物理ホスト分だけを描画する
-                    // (ノード分は各ノードカードへ移設、issue #168)。
+                    // ホスト一覧とは独立に1回だけ行い、ここでは全体サマリーと物理ホスト分を
+                    // 描画する(ノード分は各ノードカードへ移設、issue #168)。
                     ResourceUsageSection(
                         rangeMinutes = usageRangeMinutes,
                         onRangeChange = { usageRangeMinutes = it },
