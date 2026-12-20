@@ -147,21 +147,27 @@ event=ci.token.observe decision=allow|deny reason=<理由コード> repository=<
 
 ## サーバー全体のリソース使用状況
 
-インフラ構成ページ上部の「サーバー全体のリソース使用状況」カードに、全ホスト・全ノードを
-**層ごとに集計**した現在値と時系列グラフを表示する。内訳(物理ホスト別・ノード別・グループ別)
-はいずれも同じ取得結果から描画される。
+インフラ構成ページ上部の「サーバー全体のリソース使用状況」カードに、**測定元ごとに集計**した
+現在値と時系列グラフを3行で表示する。内訳(物理ホスト別・ノード別・グループ別)はいずれも
+同じ取得結果から描画される。
 
 - **取得元**: `GET /api/infrastructure/resource-usage?rangeMinutes=<15..1440>`
-  (応答の `totals` に `physicalHosts` / `k8sNodes` の2系列が入る。追加のAPI呼び出しはしない)
-- **物理ホスト全体**: Proxmox rrddata。CPUは百分率をコア数に換算してから合算する
-  (ホストごとに分母のコア数が違うため、そのまま百分率を足すと意味が無い)。
-- **物理層の範囲**: データ源が Proxmox rrddata のため対象は**Proxmoxホストのみ**。
-  スタンドアロンで稼働する物理ノードは K8s 層(cAdvisor)側にしか現れない。
-  UI はタイトルに `(Proxmox)` を添え、注記でこの範囲の違いを明示する。
-- **K8sノード全体**: Prometheus(cAdvisor)。CPUはコア数、メモリはGiBで合算。
-- **2つを合算しない**: K8sノードの多くは物理ホスト上のVMとして動いており、合算すると
-  同じハードウェアを2回数えてしまうため。物理側=ハードウェアの実消費、K8s側=ワークロードの
-  消費として並べて表示する。
+  (応答の `totals` / `nodeHosts` を使う。追加のAPI呼び出しはしない)
+- **行1 物理ホスト全体(Proxmox)**: Proxmox rrddata。ハイパーバイザの実消費で**自機のVMを含む**。
+  CPUは百分率をコア数に換算してから合算する(ホストごとに分母のコア数が違うため、
+  そのまま百分率を足すと意味が無い)。
+- **行2 K8sノード全体(実機)**: node-exporter(DaemonSet)の `/proc/stat`・`/proc/meminfo`。
+  **コンテナ外の消費まで含む**実機の値。CPUは `mode!~"idle|iowait"`(iowaitはCPU作業ではないため
+  除外)。メモリは `MemTotal - MemAvailable`。
+- **行3 K8sノード全体(コンテナ)**: cAdvisor の kubepods 配下のみ。Pod の消費で、OS・システム
+  プロセス分を含まない。**行2との差がコンテナ外の消費**になる。
+- **行を合算しない**: 行1は自機のVMを含むため行2・行3と重複し、行2と行3は母集団が違う。
+  スタンドアロン物理ノードは行2に実機として入るので、ハードウェアの姿は行1+行2で揃う。
+- **pod→node の解決**: node-exporter の系列は `kubernetes_pod_name` で取れるため、
+  `kube_pod_info{namespace="node-exporter"}` でノード名へ変換する。解決できないpodは落とす。
+- **二重スレイプの対策**: 同じDaemonSetを ServiceMonitor 経由の別 job でもスクレイプしており、
+  そちらには `kubernetes_pod_name` / `kubernetes_namespace` のラベルが無いため、
+  `kubernetes_namespace="node-exporter"` で絞り込む。
 - **欠測の扱い**: タイムスタンプが揃っていない対象はその時刻の合計に加えない(0埋めしない)。
   グループ別集約(`aggregateByKey`)と同じ扱い。
 - **容量(分母)**: 容量を取得できた対象のみの部分合計。1件も無ければ容量なしでグラフを自動スケール。
