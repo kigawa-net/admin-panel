@@ -129,7 +129,7 @@ fun ResourceUsageSection(
             data != null -> {
                 val response = data!!
                 // 全体サマリー(層ごとの合算)。詳細な内訳と同一レスポンスで届くため追加取得しない。
-                FleetTotalsBlock(totals = response.totals, rangeMinutes = rangeMinutes)
+                FleetTotalsBlock(response = response, rangeMinutes = rangeMinutes)
                 if (response.physicalHosts.isNotEmpty()) {
                     SpanText(
                         "物理ホスト別の内訳",
@@ -176,21 +176,22 @@ fun ResourceUsageSection(
 }
 
 /**
- * サーバー全体のリソース使用状況(層ごとの合算)。
+ * サーバー全体のリソース使用状況(測定元ごとの合算)。
  *
- * 物理ホスト(ハードウェアの実消費)とK8sノード(ワークロードの消費)は別層の計測で、
- * K8sノードの多くは物理ホスト上のVMとして動いているため、**合算しない**。
- * 2つの層を並べて表示し、それぞれの使用率(使用量÷容量)で全体像を示す。
+ * 3つの行は**別々の測定**で、母集団が違うため合算しない:
+ *  - 物理ホスト(Proxmox): ハイパーバイザの実消費。自機のVMを含む。
+ *  - K8sノード(実機): node-exporter の /proc/stat 由来。コンテナ外の消費まで含む。
+ *  - K8sノード(コンテナ): cAdvisor の kubepods 配下のみ。OS・システムプロセス分を含まない。
  *
- * 注意: 物理層のデータ源は Proxmox rrddata のため対象はProxmoxホストのみで、
- * スタンドアロン物理ノードはK8s層(cAdvisor)側にしか現れない。タイトルと注記で
- * この範囲の違いを明示する。
+ * 物理ホスト行とK8sノード行はVMで重複する。逆に、スタンドアロン物理ノードは
+ * K8sノード(実機)行に入っており、ハードウェアの姿はこの3行で揃う。
  */
 @Composable
-private fun FleetTotalsBlock(totals: FleetResourceTotals, rangeMinutes: Int) {
-    val physical = totals.physicalHosts
-    val nodes = totals.k8sNodes
-    if (physical == null && nodes == null) {
+private fun FleetTotalsBlock(response: ResourceUsageResponse, rangeMinutes: Int) {
+    val physical = response.totals.physicalHosts
+    val containers = response.totals.k8sNodes
+    val hostMeasured = aggregateNodeSeries(response.nodeHosts)
+    if (physical == null && containers == null && hostMeasured == null) {
         SpanText(
             "サーバー全体の集計データがありません",
             modifier = Modifier.color(Colors.Gray).fontSize(FontSize.Small)
@@ -202,7 +203,7 @@ private fun FleetTotalsBlock(totals: FleetResourceTotals, rangeMinutes: Int) {
             FleetLayerCard(
                 title = "物理ホスト全体(Proxmox)",
                 memberLabel = "${series.memberCount}台",
-                note = "Proxmoxホストの実消費(VM・コンテナ込み)",
+                note = "ハイパーバイザの実消費(自機のVMを含む)",
                 cpuPoints = series.cpuCores,
                 cpuCapacity = series.cpuCapacityCores,
                 memPoints = series.memGiB,
@@ -211,11 +212,24 @@ private fun FleetTotalsBlock(totals: FleetResourceTotals, rangeMinutes: Int) {
                 rangeMinutes = rangeMinutes
             )
         }
-        nodes?.let { series ->
+        hostMeasured?.let { series ->
             FleetLayerCard(
-                title = "K8sノード全体",
+                title = "K8sノード全体(実機)",
                 memberLabel = "${series.memberCount}ノード",
-                note = "コンテナの消費(cAdvisor集計)",
+                note = "node-exporterによるホスト実測(iowait除く)",
+                cpuPoints = series.cpuCores,
+                cpuCapacity = series.cpuCapacityCores,
+                memPoints = series.memGiB,
+                memCapacity = series.memCapacityGiB,
+                keyPrefix = "fleet-nodehost",
+                rangeMinutes = rangeMinutes
+            )
+        }
+        containers?.let { series ->
+            FleetLayerCard(
+                title = "K8sノード全体(コンテナ)",
+                memberLabel = "${series.memberCount}ノード",
+                note = "cAdvisorによるPod消費(OS分を含まない)",
                 cpuPoints = series.cpuCores,
                 cpuCapacity = series.cpuCapacityCores,
                 memPoints = series.memGiB,
@@ -225,11 +239,12 @@ private fun FleetTotalsBlock(totals: FleetResourceTotals, rangeMinutes: Int) {
             )
         }
         SpanText(
-            "※ 物理ホストとK8sノードは別層の計測のため合算していません(K8sノードの多くは物理ホスト上のVMで稼働)。",
+            "※ 各行は測定元が違うため合算できません。物理ホスト行は自機のVMを含みK8sノード行と重複します" +
+                "(スタンドアロン物理ノードはK8sノードの実機行に入ります)。",
             modifier = Modifier.color(Colors.Gray).fontSize(FontSize.Small)
         )
         SpanText(
-            "※ 物理層の対象はProxmoxホストのみです。スタンドアロンで稼働する物理ノードはK8s層の計測に含まれます。",
+            "※ 「実機」はホスト全体(/proc/stat)、「コンテナ」はPodのみです。両者の差はコンテナ外の消費です。",
             modifier = Modifier.color(Colors.Gray).fontSize(FontSize.Small)
         )
     }

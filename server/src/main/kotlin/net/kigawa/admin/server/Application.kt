@@ -86,6 +86,9 @@ data class InfrastructureResourceUsageResponse(
     @SerialName("rangeMinutes") val rangeMinutes: Int,
     @SerialName("physicalHosts") val physicalHosts: Map<String, PhysicalHostUsageDto> = emptyMap(),
     @SerialName("k8sNodes") val k8sNodes: Map<String, K8sNodeUsageDto> = emptyMap(),
+    /** ノードごとのホスト実測(node-exporter)。k8sNodes(cAdvisor)とは母集団が違い、
+     * コンテナ外の消費まで含む。取得できなければ空。 */
+    @SerialName("nodeHosts") val nodeHosts: Map<String, K8sNodeUsageDto> = emptyMap(),
     /** サーバー全体(層ごと)の集約。詳細な内訳と同一レスポンスで返すため追加取得不要。 */
     @SerialName("totals") val totals: FleetResourceTotals = FleetResourceTotals()
 )
@@ -1005,10 +1008,18 @@ fun Application.module() {
                 val rangeMinutes =
                     call.request.queryParameters["rangeMinutes"]?.toIntOrNull()?.coerceIn(15, 1440) ?: 60
 
-                val (physicalHosts, k8sNodes) = coroutineScope<Pair<Map<String, PhysicalHostUsageDto>, Map<String, K8sNodeUsageDto>>> {
+                val (physicalHosts, k8sNodes, nodeHosts) = coroutineScope<Triple<Map<String, PhysicalHostUsageDto>, Map<String, K8sNodeUsageDto>, Map<String, K8sNodeUsageDto>>> {
                     val physicalDeferred = async { fetchPhysicalHostUsage(rangeMinutes) }
                     val k8sDeferred = async { fetchNodeResourceUsageSeries(rangeMinutes) }
-                    physicalDeferred.await() to k8sDeferred.await()
+                    // node-exporter由来のホスト実測。失敗しても既存の表示には影響させない。
+                    val nodeHostsDeferred = async {
+                        try {
+                            fetchNodeHostUsageSeries(rangeMinutes)
+                        } catch (e: Exception) {
+                            emptyMap()
+                        }
+                    }
+                    Triple(physicalDeferred.await(), k8sDeferred.await(), nodeHostsDeferred.await())
                 }
 
                 call.respond(
@@ -1016,6 +1027,7 @@ fun Application.module() {
                         rangeMinutes = rangeMinutes,
                         physicalHosts = physicalHosts,
                         k8sNodes = k8sNodes,
+                        nodeHosts = nodeHosts,
                         // サーバー全体のサマリー(層ごとの合算)。内訳と同時に計算するため
                         // フロントは追加のAPI呼び出しを増やさない。
                         totals = FleetResourceTotals(
