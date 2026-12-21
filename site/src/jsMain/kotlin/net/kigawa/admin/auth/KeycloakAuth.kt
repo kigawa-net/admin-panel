@@ -116,7 +116,7 @@ sealed class AuthState {
         // 確認できない間は空(= 権限なし・安全側)。表示制御のみに使い、
         // 最終的な認可はサーバー側のRBAC(各routeのrequireRole)で行う。
         val roles: Set<String> = emptySet()
-    ) {
+    ) : AuthState() {
         /** メニュー・ボタン・ページの表示制御用の権限(セキュリティ境界ではない)。 */
         val rbac: RbacPermissions get() = rbacPermissions(roles)
 
@@ -481,13 +481,17 @@ class KeycloakAuthProvider : AutoCloseable {
         val resolved = resolveActiveAccount()
         if (resolved != null) {
             val (activeId, active) = resolved
+            // ここに `as AuthState` を挟まないこと。Authenticated が AuthState の部分型で
+            // ない場合(親クラスの指定漏れ)、cast があればコンパイルは通るが実行時に
+            // ClassCastException になる(c299da4 で起きた不具合)。直接代入にしておけば
+            // 部分型でなければビルドエラーになる。
             _authState.value = AuthState.Authenticated(
                 username = active.username,
                 accessToken = active.accessToken,
                 accountId = activeId,
                 accounts = accounts.map { (id, account) -> AccountInfo(id, account.username) },
                 roles = active.roles.toSet()
-            ) as AuthState
+            )
         } else {
             try {
                 localStorage.removeItem(KEY_ACTIVE_ACCOUNT)
