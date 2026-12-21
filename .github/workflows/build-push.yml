@@ -40,6 +40,44 @@ jobs:
           # manifest promotion が毎回失敗する。履歴全体を取得する。
           fetch-depth: 0
 
+      # Forgejo(正)の main を GitHub main へ fast-forward する(#283)。
+      # 機能 PR が GitHub 側でマージされると Forgejo main が stale のまま進み、
+      #   - promote の squash が古い Forgejo main を親にしたコミットを作り、
+      #     Forgejo→GitHub の鏡像が non-FF で GitHub main を上書きして
+      #     GitHub 側のマージコミットが履歴から孤立する(#297/#299/#300)。
+      #   - さらにビルドが早期に失敗して promote が走らないと、鏡像が GitHub main を
+      #     Forgejo 側へ戻したままとなり、**マージした内容ごと消える**(#301)。
+      # ここをビルドの前倒しにしておけば、Harbor ログイン等で失敗しても
+      # GitHub のマージが Forgejo に反映され、鏡像の同期がすべて fast-forward になる。
+      # 分岐している場合(Forgejo 側に固有のコミット)は force せず警告する。
+      - name: Sync Forgejo main to GitHub main (fast-forward only)
+        shell: bash
+        env:
+          GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
+        run: |
+          set -uo pipefail
+          if [ -z "${GIT_TOKEN:-}" ]; then
+            echo "::warning::GIT_TOKEN が未設定のため Forgejo main の同期をスキップします"
+            exit 0
+          fi
+          forgejo_remote="https://ci-bot:${GIT_TOKEN}@git.kigawa.net/kigawa-net/admin-panel.git"
+          if ! git fetch "$forgejo_remote" "+refs/heads/main:refs/remotes/forgejo/sync-base"; then
+            echo "::warning::Forgejo main を取得できません。同期をスキップします"
+            exit 0
+          fi
+          github_main="$(git rev-parse HEAD)"
+          forgejo_main="$(git rev-parse refs/remotes/forgejo/sync-base)"
+          if [ "$github_main" = "$forgejo_main" ]; then
+            echo "Forgejo main は GitHub main と同一 ($github_main)"
+          elif git merge-base --is-ancestor "$forgejo_main" "$github_main"; then
+            if git push "$forgejo_remote" "$github_main:main"; then
+              echo "Forgejo main を fast-forward しました: $forgejo_main -> $github_main"
+            else
+              echo "::warning::Forgejo main への fast-forward push に失敗しました"
+            fi
+          else
+            echo "::warning::Forgejo main と GitHub main が分岐しています。force はしません(要確認) forgejo=$forgejo_main github=$github_main"
+          fi
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
