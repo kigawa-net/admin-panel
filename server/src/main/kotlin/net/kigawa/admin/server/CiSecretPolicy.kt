@@ -31,18 +31,33 @@ private val secretPolicyJson = Json { ignoreUnknownKeys = true }
  * broker never stores long-lived CI credentials itself — same trust posture as
  * the GitHub App private key used by the ci-token broker.
  */
-private fun resolveCiSecretBundle(name: String): Map<String, String>? = when (name) {
+private fun resolveCiSecretBundle(
+    name: String,
+    env: (String) -> String? = System::getenv
+): Map<String, String>? = when (name) {
     "harbor-ci-credentials" -> {
-        val username = System.getenv("HARBOR_CI_USER").orEmpty()
-        val password = System.getenv("HARBOR_CI_PASS").orEmpty()
+        val username = env("HARBOR_CI_USER").orEmpty()
+        val password = env("HARBOR_CI_PASS").orEmpty()
         if (username.isBlank() || password.isBlank()) null
         else mapOf("username" to username, "password" to password)
+    }
+    // クラスタの Bitwarden machine account トークン(k8s/base/api-deployment.yaml の
+    // BWS_ACCESS_TOKEN ← 全 ns に配布済みの bitwarden-sec)。CI は自分の GitHub Actions
+    // OIDC トークンでこのバンドルを要求するので、BWS_ACCESS_TOKEN を GitHub の repo
+    // secret に静的に置かなくて済み、クラスタ側でトークンを回転すれば自動で追従する。
+    "bws-access-token" -> {
+        val token = env("BWS_ACCESS_TOKEN").orEmpty()
+        if (token.isBlank()) null
+        else mapOf("token" to token)
     }
     else -> null
 }
 
 /** Returns the secret values for a bundle, or null when the bundle is unknown or not configured. */
-internal fun getCiSecretBundle(name: String): Map<String, String>? = resolveCiSecretBundle(name)
+internal fun getCiSecretBundle(
+    name: String,
+    env: (String) -> String? = System::getenv
+): Map<String, String>? = resolveCiSecretBundle(name, env)
 
 /**
  * Per-caller-repository allowlist for the CI-facing secret broker

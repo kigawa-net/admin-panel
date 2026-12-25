@@ -121,6 +121,17 @@ spec:
                   name: admin-panel-harbor-ci
                   key: password
                   optional: true
+            # CI向けシークレット払い出しブローカー(POST /api/ci/secrets)が返す
+            # Bitwarden machine account トークン(バンドル `bws-access-token`)。
+            # 全 namespace に bitwarden-sync-crn が配布している bitwarden-sec と
+            # 同じ値。CI は GitHub Actions OIDC で取得するので GitHub secret に
+            # 静的に置かない。未設定の間は当該バンドル要求が503になるだけ。
+            - name: BWS_ACCESS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: bitwarden-sec
+                  key: token
+                  optional: true
             # サーバー管理画面のシャットダウン/再起動機能が使う、ノード(物理/VMホスト)への
             # SSHログイン用鍵とsudoパスワード。kigawa-net/infra hardware配下の各ノードの
             # Terraformが使っているのと同じBitwarden secretを再利用している(ssh_key_

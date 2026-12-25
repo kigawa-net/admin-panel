@@ -2,10 +2,24 @@ package net.kigawa.admin.server
 
 import kotlin.test.Test
 import kotlinx.coroutines.runBlocking
+import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CiSecretPolicyTest {
+    @Test
+    fun `resolves bws-access-token bundle from env`() {
+        val bundle = getCiSecretBundle("bws-access-token") { key ->
+            if (key == "BWS_ACCESS_TOKEN") "test-token" else null
+        }
+        assertEquals(mapOf("token" to "test-token"), bundle)
+    }
+
+    @Test
+    fun `returns null for bws-access-token when env is blank`() {
+        assertNull(getCiSecretBundle("bws-access-token") { "" })
+    }
+
     @Test
     fun `allows a request fully within policy`() = runBlocking {
         val error = checkCiSecretRequest(
