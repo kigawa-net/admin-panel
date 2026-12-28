@@ -140,10 +140,15 @@ jobs:
       - name: Run site js tests
         working-directory: site
         run: |
-          CHROME_BIN="$(find /root/.cache/ms-playwright -type f -name chrome -path '*/chrome-linux/*' | head -1)"
-          if [ -z "$CHROME_BIN" ]; then echo "Chromium not found in Playwright cache"; exit 1; fi
-          echo "CHROME_BIN=$CHROME_BIN"
-          CHROME_BIN="$CHROME_BIN" gradle jsTest --no-daemon
+          CHROME_REAL="$(find /root/.cache/ms-playwright -type f -name chrome -path '*/chrome-linux/*' | head -1)"
+          if [ -z "$CHROME_REAL" ]; then echo "Chromium not found in Playwright cache"; exit 1; fi
+          # act のジョブは root で動くため、Chrome は --no-sandbox 必須
+          # ("Running as root without --no-sandbox is not supported")。
+          # Kotlin/JS の Karma 設定からフラグを足せないため、ラッパーで付ける。
+          printf '#!/bin/sh\nexec "%s" --no-sandbox --disable-dev-shm-usage --disable-gpu "$@"\n' "$CHROME_REAL" > /usr/local/bin/chrome-headless-no-sandbox
+          chmod +x /usr/local/bin/chrome-headless-no-sandbox
+          echo "CHROME_BIN=/usr/local/bin/chrome-headless-no-sandbox -> $CHROME_REAL"
+          CHROME_BIN=/usr/local/bin/chrome-headless-no-sandbox gradle jsTest --no-daemon
 
       - name: Reject DEBUG live-reload code in export
         run: |
