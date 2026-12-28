@@ -9,12 +9,14 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.putJsonArray
 import net.kigawa.admin.server.AdminRole
+import net.kigawa.admin.server.DashboardOverviewDto
 import net.kigawa.admin.server.InfrastructureResourceUsageResponse
 import net.kigawa.admin.server.InfrastructureTopologyDto
 import net.kigawa.admin.server.NetworkTopologyDto
 import net.kigawa.admin.server.OrganizationListDto
 import net.kigawa.admin.server.ServerStatusListDto
 import net.kigawa.admin.server.TrafficResponse
+import net.kigawa.admin.server.buildDashboardOverview
 import net.kigawa.admin.server.fetchInfrastructureHosts
 import net.kigawa.admin.server.fetchInfrastructureResourceUsage
 import net.kigawa.admin.server.fetchServerStatuses
@@ -89,6 +91,10 @@ internal fun formatInfrastructure(topology: InfrastructureTopologyDto): String =
 internal fun formatResourceUsage(usage: InfrastructureResourceUsageResponse): String =
     mcpResultJson.encodeToString(InfrastructureResourceUsageResponse.serializer(), usage)
 
+/** ダッシュボード概要を MCP 応答テキスト化する。実データの集計のみで秘密値は含まない。 */
+internal fun formatDashboardOverview(overview: DashboardOverviewDto): String =
+    mcpResultJson.encodeToString(DashboardOverviewDto.serializer(), overview)
+
 /**
  * Registers all MCP tools for viewer role.
  *
@@ -99,14 +105,30 @@ internal fun formatResourceUsage(usage: InfrastructureResourceUsageResponse): St
 fun McpServer.registerViewerTools(httpClient: HttpClient) {
     registerTool(McpTool(
         name = "dashboard.get",
-        description = "Get dashboard overview with key metrics (currently unavailable: backend not connected)",
+        description = "Get dashboard overview with key metrics (K8s node and physical host summary via shared services)",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject { })
         },
         requiredRole = AdminRole.VIEWER,
-        handler = { context, _ ->
-            viewerDataUnavailable("dashboard.get")
+        handler = { _, _ ->
+            // #225: 既存の共有サービス(k8s ノード状態・物理ホスト一覧)の集計のみを返す。
+            // 取得できない場合(k8s API 未接続など)は成功を偽装せず fail-closed。
+            val statuses = fetchServerStatuses()
+            if (statuses == null) {
+                viewerDataUnavailable("dashboard.get")
+            } else {
+                val infrastructure = fetchInfrastructureHosts()
+                val overview = buildDashboardOverview(
+                    statuses = statuses,
+                    infrastructure = infrastructure,
+                    nowEpochSeconds = System.currentTimeMillis() / 1000
+                )
+                CallToolResult(
+                    content = listOf(ToolContent.Text(formatDashboardOverview(overview))),
+                    isError = false
+                )
+            }
         }
     ))
 
