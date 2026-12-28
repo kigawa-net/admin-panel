@@ -10,13 +10,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import net.kigawa.admin.auth.RbacPermissions
 import net.kigawa.admin.watchdog.WatchdogStatusCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     username: String,
-    isAdmin: Boolean,
+    rbac: RbacPermissions,
     accessToken: String,
     onLogout: () -> Unit,
     onOpenNetworkMap: () -> Unit,
@@ -68,7 +69,8 @@ fun DashboardScreen(
                 style = MaterialTheme.typography.bodyLarge
             )
 
-            if (isAdmin) {
+            // サーバー状態は viewer 以上の閲覧権限が必要(表示制御はUX用。境界はサーバー側)
+            if (rbac.canViewInfrastructure) {
                 WatchdogStatusCard(accessToken = accessToken)
             }
 
@@ -95,31 +97,33 @@ fun DashboardScreen(
                 )
             }
 
-            Card(modifier = Modifier.fillMaxWidth().clickable { onOpenNetworkMap() }) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "ネットワークマップ",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "kigawa-net の機器構成を図で確認する",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            if (rbac.canViewInfrastructure) {
+                Card(modifier = Modifier.fillMaxWidth().clickable { onOpenNetworkMap() }) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "ネットワークマップ",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "kigawa-net の機器構成を図で確認する",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-            }
 
-            Card(modifier = Modifier.fillMaxWidth().clickable { onOpenTraffic() }) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "ネットワークトラフィック",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "Prometheus から取得した帯域を確認する",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Card(modifier = Modifier.fillMaxWidth().clickable { onOpenTraffic() }) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "ネットワークトラフィック",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Prometheus から取得した帯域を確認する",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -137,7 +141,7 @@ fun DashboardScreen(
                 }
             }
 
-            if (isAdmin) {
+            if (rbac.canManageUsers) {
                 Card(modifier = Modifier.fillMaxWidth().clickable { onOpenUsers() }) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
@@ -151,7 +155,9 @@ fun DashboardScreen(
                         )
                     }
                 }
+            }
 
+            if (rbac.canViewInfrastructure) {
                 Card(modifier = Modifier.fillMaxWidth().clickable { onOpenInfrastructure() }) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(

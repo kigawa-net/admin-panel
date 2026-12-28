@@ -37,6 +37,7 @@ fun InfrastructureRoute() {
         ) {
             InfrastructurePage(
                 accessToken = state.accessToken,
+                rbac = state.rbac,
                 onBack = { ctx.router.navigateTo("/") }
             )
         }

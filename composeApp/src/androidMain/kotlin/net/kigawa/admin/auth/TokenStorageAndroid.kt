@@ -7,7 +7,7 @@ private const val KEY_USERNAME = "username"
 private const val KEY_ACCESS_TOKEN = "access_token"
 private const val KEY_REFRESH_TOKEN = "refresh_token"
 private const val KEY_EXPIRES_AT = "expires_at"
-private const val KEY_IS_ADMIN = "is_admin"
+private const val KEY_ROLES = "roles"
 
 class SharedPreferencesTokenStorage(context: Context) : TokenStorage {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -18,8 +18,8 @@ class SharedPreferencesTokenStorage(context: Context) : TokenStorage {
             .putString(KEY_ACCESS_TOKEN, session.accessToken)
             .putString(KEY_REFRESH_TOKEN, session.refreshToken)
             .putLong(KEY_EXPIRES_AT, session.expiresAt)
-            // 管理者フラグが無い旧保存形式は false(非管理者・安全側)で読まれる
-            .putBoolean(KEY_IS_ADMIN, session.isAdmin)
+            // 旧保存形式(is_adminのみ)は roles が無いため空集合(= 権限なし・安全側)になる
+            .putString(KEY_ROLES, session.roles.joinToString(","))
             .apply()
     }
 
@@ -28,8 +28,9 @@ class SharedPreferencesTokenStorage(context: Context) : TokenStorage {
         val accessToken = prefs.getString(KEY_ACCESS_TOKEN, null) ?: return null
         val refreshToken = prefs.getString(KEY_REFRESH_TOKEN, null)
         val expiresAt = prefs.getLong(KEY_EXPIRES_AT, 0L)
-        val isAdmin = prefs.getBoolean(KEY_IS_ADMIN, false)
-        return PersistedSession(username, accessToken, refreshToken, expiresAt, isAdmin)
+        val rolesStr = prefs.getString(KEY_ROLES, "") ?: ""
+        val roles = if (rolesStr.isEmpty()) emptyList() else rolesStr.split(",").filter { it.isNotBlank() }
+        return PersistedSession(username, accessToken, refreshToken, expiresAt, roles)
     }
 
     override fun clear() {
