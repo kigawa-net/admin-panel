@@ -232,6 +232,26 @@ fun Application.module() {
             call.respond(HttpStatusCode.OK)
         }
 
+        // k8s-system#220: クラスタ外の外形監視(infra の Cloudflare Worker
+        // external-health-watchdog)向けの死活判定。認証なしで「Watchdogのpingが
+        // 新鮮か」だけを返す(200=正常 / 503=stale・未設定・DB異常)。
+        // admin-panel 自身のDiscord通知が壊れても、監視パイプラインの停止を
+        // クラスタの外から検知できるようにするため。
+        get("/api/watchdog/health") {
+            val status = try {
+                fetchWatchdogStatus()
+            } catch (e: Exception) {
+                logger.warn("watchdog health check failed: {}", e.message)
+                call.respond(HttpStatusCode.ServiceUnavailable, mapOf("status" to "error"))
+                return@get
+            }
+            when {
+                !status.configured -> call.respond(HttpStatusCode.ServiceUnavailable, mapOf("status" to "disabled"))
+                status.isStale -> call.respond(HttpStatusCode.ServiceUnavailable, mapOf("status" to "stale"))
+                else -> call.respond(HttpStatusCode.OK, mapOf("status" to "ok"))
+            }
+        }
+
         // CI-facing broker: custom action -> admin-panel -> GitHub App. Authenticated with the
         // caller's own GitHub Actions OIDC token (verified against GitHub's published JWKS)
         // instead of a shared secret, so there is no static credential to distribute or leak.
@@ -381,7 +401,7 @@ fun Application.module() {
 
         // 認証が必要なAPI(issue #183): Keycloakのclient role(viewer/operator/admin)で認可する。
         // 認証方式が別の /health・/api/kobweb-status・/api/github-app/ci-token・
-        // /api/watchdog/webhook は外側に置く。
+        // /api/watchdog/webhook・/api/watchdog/health は外側に置く。
         authenticate("keycloak") {
             // k8s-system#220: ダッシュボードのWatchdogStatusCardが参照する最終ping時刻。
             get("/api/watchdog/status") {
