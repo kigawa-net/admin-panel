@@ -29,6 +29,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import net.kigawa.admin.auth.RbacPermissions
 import net.kigawa.admin.common.ErrorStateWithRetry
 import net.kigawa.admin.servers.ActionResult
 import net.kigawa.admin.servers.PENDING_OPERATION_POLL_INTERVAL_MS
@@ -90,7 +91,7 @@ private fun sectionLabel(key: String): String =
     SECTION_LABELS[key.substringAfterLast('/')] ?: key
 
 @Composable
-fun InfrastructurePage(accessToken: String, onBack: () -> Unit) {
+fun InfrastructurePage(accessToken: String, rbac: RbacPermissions, onBack: () -> Unit) {
     var state by remember { mutableStateOf<InfrastructureUiState>(InfrastructureUiState.Loading) }
     // ホスト一覧(/api/infrastructure)より後から、ホスト×カテゴリ単位の詳細
     // (/api/infrastructure/hosts/{host}/{vms,disks,pci,hw-status})を並列に読み込む。
@@ -616,7 +617,8 @@ fun InfrastructurePage(accessToken: String, onBack: () -> Unit) {
                             pendingOperations = pendingOperations,
                             httpClient = httpClient,
                             accessToken = accessToken,
-                            buildActions = ::buildActions
+                            buildActions = ::buildActions,
+                            canOperateServers = rbac.canOperateServers
                         )
                     }
                     val currentStandalone = standaloneNodes
@@ -642,6 +644,8 @@ fun InfrastructurePage(accessToken: String, onBack: () -> Unit) {
                                 // ノードごとの時系列グラフ(issue #168)。物理専用ノードも
                                 // VM系ノードと同じ構造でカード内から確認できるようにする。
                                 usage = nodeUsage(node.name),
+                                // 操作ボタンは operator 以上の表示制御(UX用。境界はサーバー側)
+                                canOperate = rbac.canOperateServers,
                                 // 物理専用ノードだけカード内にも読み込み中表示を出す(issue #166)。
                                 // VM系ノードはスロットが非表示になるため、読み込み行が出てすぐ
                                 // 消えるチラつきを避けて渡さない。
@@ -765,7 +769,9 @@ private fun HostCard(
     pendingOperations: Map<String, PendingOperationState>,
     httpClient: HttpClient,
     accessToken: String,
-    buildActions: (ServerStatus) -> ServerCardActions
+    buildActions: (ServerStatus) -> ServerCardActions,
+    /** Cordon/Drain/Pod再起動・電源操作の可否(operator)。表示制御のみで境界はサーバー側。 */
+    canOperateServers: Boolean = false
 ) {
     Column(
         modifier = Modifier
@@ -920,7 +926,8 @@ private fun HostCard(
                             slots = vm.matchedNode?.let { nodeSlots[it.name] },
                             diskUsage = vm.matchedNode?.let { nodeDiskUsage[it.name] },
                             // VMとして動くK8sノードも、対応するカード内で時系列を見られるように(issue #168)
-                            usage = vm.matchedNode?.let { nodeUsage(it.name) }
+                            usage = vm.matchedNode?.let { nodeUsage(it.name) },
+                            canOperateServers = canOperateServers
                         )
                     }
                 }
@@ -939,7 +946,9 @@ private fun VmSection(
     slots: HostSlotInventory? = null,
     diskUsage: List<DiskUsage>? = null,
     /** ノード別のリソースグラフ表示状態(issue #168)。未取得・対象外のときはnull。 */
-    usage: NodeUsageUiState? = null
+    usage: NodeUsageUiState? = null,
+    /** Cordon/Drain/Pod再起動・電源操作の可否(operator)。 */
+    canOperateServers: Boolean = false
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.px)) {
         Row(
@@ -966,7 +975,8 @@ private fun VmSection(
                 actions = buildActions(node),
                 slots = slots,
                 diskUsage = diskUsage,
-                usage = usage
+                usage = usage,
+                canOperate = canOperateServers
             )
         }
     }

@@ -39,14 +39,15 @@ fun App(authProvider: KeycloakAuthProvider) {
             LoginScreen(isLoading = true, onLogin = {})
         }
         is AuthState.Authenticated -> {
-            // kigawa-net realmは誰でもセルフ登録できるため、認証済みだけでは管理者にしない。
-            // 管理者は userinfo のロール(admin-panelのadminロール)で判定し、
-            // ロールが確認できない間は非管理者(安全側)とする。
-            val isAdmin = state.isAdmin
+            // kigawa-net realmは誰でもセルフ登録できるため、認証済みだけでは権限を付与しない。
+            // 権限は userinfo のロール(admin-panelのclient role)から計算し、
+            // ロールが確認できない間は権限なし(安全側)とする(issue #183)。
+            // 表示制御はUX用であり、最終的な認可はサーバー側のRBACが行う。
+            val rbac = state.rbac
             when (currentScreen) {
                 AppScreen.Dashboard -> DashboardScreen(
                     username = state.username,
-                    isAdmin = isAdmin,
+                    rbac = rbac,
                     accessToken = state.accessToken,
                     onLogout = { authProvider.logout() },
                     onOpenNetworkMap = { currentScreen = AppScreen.NetworkMap },
@@ -55,15 +56,23 @@ fun App(authProvider: KeycloakAuthProvider) {
                     onOpenOrganizations = { currentScreen = AppScreen.Organizations },
                     onOpenInfrastructure = { currentScreen = AppScreen.Infrastructure }
                 )
-                AppScreen.NetworkMap -> NetworkMapScreen(
-                    accessToken = state.accessToken,
-                    onBack = { currentScreen = AppScreen.Dashboard }
-                )
-                AppScreen.Traffic -> TrafficScreen(
-                    accessToken = state.accessToken,
-                    onBack = { currentScreen = AppScreen.Dashboard }
-                )
-                AppScreen.Users -> if (isAdmin) {
+                AppScreen.NetworkMap -> if (rbac.canViewInfrastructure) {
+                    NetworkMapScreen(
+                        accessToken = state.accessToken,
+                        onBack = { currentScreen = AppScreen.Dashboard }
+                    )
+                } else {
+                    currentScreen = AppScreen.Dashboard
+                }
+                AppScreen.Traffic -> if (rbac.canViewInfrastructure) {
+                    TrafficScreen(
+                        accessToken = state.accessToken,
+                        onBack = { currentScreen = AppScreen.Dashboard }
+                    )
+                } else {
+                    currentScreen = AppScreen.Dashboard
+                }
+                AppScreen.Users -> if (rbac.canManageUsers) {
                     UserManagementScreen(
                         accessToken = state.accessToken,
                         onBack = { currentScreen = AppScreen.Dashboard }
@@ -73,10 +82,10 @@ fun App(authProvider: KeycloakAuthProvider) {
                 }
                 AppScreen.Organizations -> OrganizationScreen(
                     accessToken = state.accessToken,
-                    isAdmin = isAdmin,
+                    rbac = rbac,
                     onBack = { currentScreen = AppScreen.Dashboard }
                 )
-                AppScreen.Infrastructure -> if (isAdmin) {
+                AppScreen.Infrastructure -> if (rbac.canViewInfrastructure) {
                     InfrastructureScreen(
                         accessToken = state.accessToken,
                         onBack = { currentScreen = AppScreen.Dashboard }

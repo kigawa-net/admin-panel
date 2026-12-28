@@ -88,7 +88,9 @@ internal fun ServerCard(
     /** 未完了のカテゴリ集合("slots"/"diskusage")。物理専用ノードの読み込み中にだけ渡す(issue #166)。 */
     pendingCategories: Set<String> = emptySet(),
     /** ノードごとのCPU/メモリ時系列の表示状態(issue #168)。null=データ未取得等で非表示。 */
-    usage: NodeUsageUiState? = null
+    usage: NodeUsageUiState? = null,
+    /** Cordon/Drain/Pod再起動・電源操作の可否(operator)。表示制御はUX用で、境界はサーバー側。 */
+    canOperate: Boolean = true
 ) {
     var showPods by remember { mutableStateOf(false) }
     var pods by remember { mutableStateOf<List<PodSummary>?>(null) }
@@ -226,7 +228,7 @@ internal fun ServerCard(
             modifier = Modifier.fillMaxWidth().padding(top = 8.px),
             horizontalArrangement = Arrangement.spacedBy(8.px)
         ) {
-            val actionsEnabled = pendingOperation == null
+            val actionsEnabled = pendingOperation == null && canOperate
             if (server.schedulable) {
                 Button(onClick = { actions.onCordon() }, enabled = actionsEnabled) { SpanText("Cordon") }
             } else {
@@ -240,10 +242,10 @@ internal fun ServerCard(
             modifier = Modifier.fillMaxWidth().padding(top = 4.px),
             horizontalArrangement = Arrangement.spacedBy(8.px)
         ) {
-            Button(onClick = { actions.onShutdown() }, enabled = pendingOperation == null) {
+            Button(onClick = { actions.onShutdown() }, enabled = pendingOperation == null && canOperate) {
                 SpanText("シャットダウン", modifier = Modifier.color(Color("#E34948")))
             }
-            Button(onClick = { actions.onReboot() }, enabled = pendingOperation == null) {
+            Button(onClick = { actions.onReboot() }, enabled = pendingOperation == null && canOperate) {
                 SpanText("再起動", modifier = Modifier.color(Color("#E34948")))
             }
         }
@@ -264,7 +266,7 @@ internal fun ServerCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             SpanText("${pod.namespace}/${pod.name} (${pod.ownerKind})", modifier = Modifier.fontSize(FontSize.Small))
-                            Button(onClick = { actions.onDeletePod(pod) }) { SpanText("再起動") }
+                            Button(onClick = { actions.onDeletePod(pod) }, enabled = canOperate) { SpanText("再起動") }
                         }
                     }
                 }

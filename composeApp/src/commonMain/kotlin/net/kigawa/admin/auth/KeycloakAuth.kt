@@ -365,22 +365,22 @@ class KeycloakAuthProvider(
                     ?: userInfo.email
                     ?: "User"
 
+                val userRoles = userInfo.rbacRoles()
                 tokenStorage.save(
                     PersistedSession(
                         username = displayName,
                         accessToken = tokenResponse.accessToken,
                         refreshToken = tokenResponse.refreshToken,
                         expiresAt = currentTimeMillis() + tokenResponse.expiresIn * 1000L,
-                        roles = userInfo.rbacRoles().sorted()
+                        roles = userRoles.sorted()
                     )
                 )
 
-                val userRoles = userInfo.rbacRoles()
                 _authState.value = AuthState.Authenticated(
                     username = displayName,
                     accessToken = tokenResponse.accessToken,
                     roles = userRoles
-                ) as AuthState
+                )
                 scheduleAutoRefresh()
             } catch (e: Exception) {
                 _authState.value = AuthState.Error(
@@ -413,7 +413,7 @@ sealed class AuthState {
         // 確認できない間は空(= 権限なし・安全側)。表示制御のみに使い、
         // 最終的な認可はサーバー側のRBAC(各routeのrequireRole)で行う。
         val roles: Set<String> = emptySet()
-    ) {
+    ) : AuthState() {
         /** メニュー・ボタン・ページの表示制御用の権限(セキュリティ境界ではない)。 */
         val rbac: RbacPermissions get() = rbacPermissions(roles)
 

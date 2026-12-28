@@ -84,6 +84,9 @@ fun rolesFromClaims(roles: JsonElement?, resourceAccess: JsonElement?): Set<Stri
 /** userinfo応答全体から admin-panel のロール集合を抜き出す。 */
 fun UserInfoResponse.rbacRoles(): Set<String> = rolesFromClaims(roles, resourceAccess)
 
+/** adminロールを保有しているか(表示制御用。境界はサーバー側のRBAC)。 */
+fun UserInfoResponse.hasAdminRole(): Boolean = ROLE_ADMIN in rbacRoles()
+
 /** [PagePermission] を [RbacPermissions] に解決する。 */
 fun RbacPermissions.hasPermission(permission: PagePermission): Boolean = when (permission) {
     PagePermission.VIEW_INFRASTRUCTURE -> canViewInfrastructure

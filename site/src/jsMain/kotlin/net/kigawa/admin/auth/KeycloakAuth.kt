@@ -490,7 +490,7 @@ class KeycloakAuthProvider : AutoCloseable {
                 accessToken = active.accessToken,
                 accountId = activeId,
                 accounts = accounts.map { (id, account) -> AccountInfo(id, account.username) },
-                roles = active.roles.toSet()
+                roles = active.effectiveRoles()
             )
         } else {
             try {
