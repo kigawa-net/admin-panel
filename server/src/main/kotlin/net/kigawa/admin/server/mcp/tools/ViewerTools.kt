@@ -9,12 +9,18 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.putJsonArray
 import net.kigawa.admin.server.AdminRole
+import net.kigawa.admin.server.InfrastructureResourceUsageResponse
+import net.kigawa.admin.server.InfrastructureTopologyDto
 import net.kigawa.admin.server.NetworkTopologyDto
 import net.kigawa.admin.server.OrganizationListDto
 import net.kigawa.admin.server.ServerStatusListDto
+import net.kigawa.admin.server.TrafficResponse
+import net.kigawa.admin.server.fetchInfrastructureHosts
+import net.kigawa.admin.server.fetchInfrastructureResourceUsage
 import net.kigawa.admin.server.fetchServerStatuses
 import net.kigawa.admin.server.listMyOrganizations
 import net.kigawa.admin.server.loadNetworkTopology
+import net.kigawa.admin.server.queryTraffic
 import net.kigawa.admin.server.mcp.CallToolResult
 import net.kigawa.admin.server.mcp.McpServer
 import net.kigawa.admin.server.mcp.McpTool
@@ -63,6 +69,27 @@ internal fun formatNetworkTopology(topology: NetworkTopologyDto): String =
     mcpResultJson.encodeToString(NetworkTopologyDto.serializer(), topology)
 
 /**
+ * REST (`GET /api/traffic`) と共有する取得結果を MCP 応答テキスト化する。
+ * Prometheus の wg0 送受信レート時系列。引数は範囲分のみで秘密値を含まない。
+ */
+internal fun formatTraffic(traffic: TrafficResponse): String =
+    mcpResultJson.encodeToString(TrafficResponse.serializer(), traffic)
+
+/**
+ * REST (`GET /api/infrastructure`) と共有する取得結果を MCP 応答テキスト化する。
+ * Proxmox 未設定・到達不能時はフラグ付きの縮退応答になる(REST と同じ)。
+ */
+internal fun formatInfrastructure(topology: InfrastructureTopologyDto): String =
+    mcpResultJson.encodeToString(InfrastructureTopologyDto.serializer(), topology)
+
+/**
+ * REST (`GET /api/infrastructure/resource-usage`) と共有する取得結果を
+ * MCP 応答テキスト化する。物理ホストとK8sノードの利用量時系列。
+ */
+internal fun formatResourceUsage(usage: InfrastructureResourceUsageResponse): String =
+    mcpResultJson.encodeToString(InfrastructureResourceUsageResponse.serializer(), usage)
+
+/**
  * Registers all MCP tools for viewer role.
  *
  * 読み取り専用 tool のうち、REST と共有できる取得処理があるものは実データに接続する
@@ -85,7 +112,7 @@ fun McpServer.registerViewerTools(httpClient: HttpClient) {
 
     registerTool(McpTool(
         name = "dashboard.getTraffic",
-        description = "Get network traffic data (currently unavailable: backend not connected)",
+        description = "Get network traffic data (wg0 receive/transmit bitrate via shared queryTraffic service)",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -98,8 +125,14 @@ fun McpServer.registerViewerTools(httpClient: HttpClient) {
         },
         requiredRole = AdminRole.VIEWER,
         handler = { context, args ->
-            val rangeMinutes = args?.get("rangeMinutes")?.intValue ?: 60
-            viewerDataUnavailable("dashboard.getTraffic")
+            // #225: REST GET /api/traffic と同じ取得処理・範囲制限を共有する。
+            val rangeMinutes = args?.get("rangeMinutes")?.intValue?.coerceIn(5, 1440) ?: 60
+            CallToolResult(
+                content = listOf(ToolContent.Text(
+                    formatTraffic(queryTraffic(httpClient, rangeMinutes))
+                )),
+                isError = false
+            )
         }
     ))
 
@@ -155,20 +188,26 @@ fun McpServer.registerViewerTools(httpClient: HttpClient) {
 
     registerTool(McpTool(
         name = "infrastructure.get",
-        description = "Get infrastructure overview (currently unavailable: backend not connected)",
+        description = "Get infrastructure overview (Proxmox hosts via shared fetchInfrastructureHosts service)",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject { })
         },
         requiredRole = AdminRole.VIEWER,
-        handler = { context, _ ->
-            viewerDataUnavailable("infrastructure.get")
+        handler = { _, _ ->
+            // #225: REST GET /api/infrastructure と同じ取得処理を共有する。
+            CallToolResult(
+                content = listOf(ToolContent.Text(
+                    formatInfrastructure(fetchInfrastructureHosts())
+                )),
+                isError = false
+            )
         }
     ))
 
     registerTool(McpTool(
         name = "infrastructure.resourceUsage.get",
-        description = "Get infrastructure resource usage metrics (currently unavailable: backend not connected)",
+        description = "Get infrastructure resource usage metrics (physical hosts and K8s nodes via shared fetchInfrastructureResourceUsage service)",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -181,8 +220,15 @@ fun McpServer.registerViewerTools(httpClient: HttpClient) {
         },
         requiredRole = AdminRole.VIEWER,
         handler = { context, args ->
-            val rangeMinutes = args?.get("rangeMinutes")?.intValue ?: 60
-            viewerDataUnavailable("infrastructure.resourceUsage.get")
+            // #225: REST GET /api/infrastructure/resource-usage と同じ取得処理・
+            // 範囲制限を共有する。
+            val rangeMinutes = args?.get("rangeMinutes")?.intValue?.coerceIn(15, 1440) ?: 60
+            CallToolResult(
+                content = listOf(ToolContent.Text(
+                    formatResourceUsage(fetchInfrastructureResourceUsage(rangeMinutes))
+                )),
+                isError = false
+            )
         }
     ))
 
