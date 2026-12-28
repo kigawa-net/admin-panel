@@ -213,6 +213,13 @@ fun Application.module() {
         runBlocking { seedCiSecretPolicyIfEmpty() }
     }
 
+    // k8s-system#220: Watchdogのpingが止まったら(Alertmanager/Prometheus停止の疑い)、
+    // 監視パイプラインの外にあるadmin-panelからDiscordへ通知する。ダッシュボードの
+    // 表示だけでは誰も見ていないときに気付けないため。
+    if (isWatchdogNotifyConfigured) {
+        startWatchdogStaleNotifier(httpClient, backgroundScope, logger)
+    }
+
     // MCP Serverのツール登録(issue #200)
     net.kigawa.admin.server.mcp.McpServerInstance.initialize(githubInstallationQueries, httpClient)
 

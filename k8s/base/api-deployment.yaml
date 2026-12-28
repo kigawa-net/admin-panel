@@ -207,6 +207,19 @@ spec:
                   name: admin-panel-watchdog
                   key: webhook-secret
                   optional: true
+            # k8s-system#220(続き): Watchdogのpingが止まった(Alertmanager/Prometheus停止の
+            # 疑い)ときにDiscordへ通知するWebhook URL。Alertmanagerのdiscord receiverと
+            # 同じWebhookなので、監視が止まっているときはこの通知だけが届く。
+            # SM-operator廃止(2026-12-17)以降Bitwarden同期が無いためSecretは手動作成:
+            #   kubectl -n kigawa-net-admin-panel create secret generic admin-panel-watchdog-notify \
+            #     --from-literal=webhook-url='<prometheus.ymlのdiscord receiverと同じURL>'
+            # 未設定の間はDiscord通知だけが無効化され、他の機能には影響しない。
+            - name: WATCHDOG_NOTIFY_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: admin-panel-watchdog-notify
+                  key: webhook-url
+                  optional: true
           resources:
             requests:
               cpu: 50m
