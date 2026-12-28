@@ -20,6 +20,22 @@ import net.kigawa.admin.server.mcp.stringValue
 import net.kigawa.admin.server.mcp.intValue
 import net.kigawa.admin.server.mcp.boolValue
 
+import io.ktor.client.HttpClient
+import net.kigawa.admin.server.ActionResultDto
+import net.kigawa.admin.server.CreateOrganizationRequest
+import net.kigawa.admin.server.CreateUserRequest
+import net.kigawa.admin.server.KeycloakUserListDto
+import net.kigawa.admin.server.OrganizationListDto
+import net.kigawa.admin.server.createKeycloakUser
+import net.kigawa.admin.server.createOrganization
+import net.kigawa.admin.server.deleteKeycloakUser
+import net.kigawa.admin.server.deleteOrganization
+import net.kigawa.admin.server.findOrganizationIdByName
+import net.kigawa.admin.server.listKeycloakUsers
+import net.kigawa.admin.server.listOrganizations
+import net.kigawa.admin.server.resetKeycloakUserPassword
+import net.kigawa.admin.server.setKeycloakUserEnabled
+
 /**
  * Administrative MCP mutations and inventory placeholders must never imply that
  * a backend action succeeded before #225 connects the actual service.
@@ -33,26 +49,111 @@ internal fun unavailableAdminMcpTool(toolName: String): CallToolResult =
         isError = true,
     )
 
+private val adminResultJson = Json {
+    ignoreUnknownKeys = true
+    explicitNulls = false
+}
+
+internal fun adminActionResult(result: ActionResultDto): CallToolResult =
+    CallToolResult(
+        content = listOf(ToolContent.Text(
+            adminResultJson.encodeToString(ActionResultDto.serializer(), result)
+        )),
+        isError = !result.success
+    )
+
+internal fun adminUserListResult(users: KeycloakUserListDto?): CallToolResult =
+    if (users == null) {
+        CallToolResult(
+            content = listOf(ToolContent.Text(
+                "operation_unavailable: users.list could not load users from Keycloak"
+            )),
+            isError = true
+        )
+    } else {
+        CallToolResult(
+            content = listOf(ToolContent.Text(
+                adminResultJson.encodeToString(KeycloakUserListDto.serializer(), users)
+            )),
+            isError = false
+        )
+    }
+
+internal fun adminOrganizationListResult(organizations: OrganizationListDto?): CallToolResult =
+    if (organizations == null) {
+        CallToolResult(
+            content = listOf(ToolContent.Text(
+                "operation_unavailable: organizations.list could not load organizations from Keycloak"
+            )),
+            isError = true
+        )
+    } else {
+        CallToolResult(
+            content = listOf(ToolContent.Text(
+                adminResultJson.encodeToString(OrganizationListDto.serializer(), organizations)
+            )),
+            isError = false
+        )
+    }
+
+internal sealed interface KeycloakUserLookup {
+    data class Found(val id: String) : KeycloakUserLookup
+    data object NotFound : KeycloakUserLookup
+    data object Unavailable : KeycloakUserLookup
+}
+
+internal suspend fun lookupKeycloakUserId(client: HttpClient, username: String): KeycloakUserLookup {
+    val users = listKeycloakUsers(client) ?: return KeycloakUserLookup.Unavailable
+    val id = users.users.firstOrNull { it.username == username }?.id
+    return if (id == null) KeycloakUserLookup.NotFound else KeycloakUserLookup.Found(id)
+}
+
+internal fun lookupErrorResult(toolName: String, lookup: KeycloakUserLookup): CallToolResult? =
+    when (lookup) {
+        is KeycloakUserLookup.Found -> null
+        KeycloakUserLookup.NotFound -> CallToolResult(
+            content = listOf(ToolContent.Text("user_not_found: $toolName target user does not exist")),
+            isError = true
+        )
+        KeycloakUserLookup.Unavailable -> CallToolResult(
+            content = listOf(ToolContent.Text("operation_unavailable: $toolName could not look up user")),
+            isError = true
+        )
+    }
+
+private fun requiredAdminArgument(name: String) = CallToolResult(
+    content = listOf(ToolContent.Text("$name is required")),
+    isError = true
+)
+
+private fun adminConfirmRequired(action: String) = CallToolResult(
+    content = listOf(ToolContent.Text("$action not confirmed. Set confirm=true to proceed.")),
+    isError = true
+)
+
 /**
  * Registers all MCP tools for admin role
  */
-fun McpServer.registerAdminTools(githubInstallationQueries: GithubInstallationQueryService) {
+fun McpServer.registerAdminTools(
+    githubInstallationQueries: GithubInstallationQueryService,
+    httpClient: HttpClient
+) {
     registerTool(McpTool(
         name = "users.list",
-        description = "List all users (currently unavailable: backend not connected)",
+        description = "List all users via shared KeycloakAdminApi service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject { })
         },
         requiredRole = AdminRole.ADMIN,
-        handler = { context, _ ->
-            unavailableAdminMcpTool("users.list")
+        handler = { _, _ ->
+            adminUserListResult(listKeycloakUsers(httpClient))
         }
     ))
 
     registerTool(McpTool(
         name = "users.create",
-        description = "Create a new user (currently unavailable: backend not connected)",
+        description = "Create a new Keycloak user via shared KeycloakAdminApi service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -66,30 +167,46 @@ fun McpServer.registerAdminTools(githubInstallationQueries: GithubInstallationQu
                 })
                 put("role", buildJsonObject {
                     put("type", "string")
-                    put("description", "Role (viewer/operator/admin)")
+                    put("description", "Role (viewer/operator/admin). Accepted for API compatibility; role mapping is handled by the Keycloak service account policy")
                     putJsonArray("enum") {
                         add(JsonPrimitive("viewer"))
                         add(JsonPrimitive("operator"))
                         add(JsonPrimitive("admin"))
                     }
                 })
+                put("temporaryPassword", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Temporary password for the new user")
+                })
             })
             putJsonArray("required") {
                 add(JsonPrimitive("username"))
                 add(JsonPrimitive("email"))
                 add(JsonPrimitive("role"))
+                add(JsonPrimitive("temporaryPassword"))
             }
         },
         requiredRole = AdminRole.ADMIN,
-        handler = { context, args ->
-            val username = args?.get("username")?.stringValue ?: ""
-            unavailableAdminMcpTool("users.create")
+        handler = { _, args ->
+            val username = args?.get("username")?.stringValue?.trim() ?: ""
+            val email = args?.get("email")?.stringValue?.trim() ?: ""
+            val temporaryPassword = args?.get("temporaryPassword")?.stringValue ?: ""
+            when {
+                username.isBlank() -> requiredAdminArgument("username")
+                email.isBlank() -> requiredAdminArgument("email")
+                temporaryPassword.isBlank() -> requiredAdminArgument("temporaryPassword")
+                else -> adminActionResult(createKeycloakUser(httpClient, CreateUserRequest(
+                    username = username,
+                    email = email,
+                    temporaryPassword = temporaryPassword
+                )))
+            }
         }
     ))
 
     registerTool(McpTool(
         name = "users.enable",
-        description = "Enable a user (currently unavailable: backend not connected)",
+        description = "Enable a Keycloak user via shared KeycloakAdminApi service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -103,15 +220,22 @@ fun McpServer.registerAdminTools(githubInstallationQueries: GithubInstallationQu
             }
         },
         requiredRole = AdminRole.ADMIN,
-        handler = { context, args ->
-            val username = args?.get("username")?.stringValue ?: ""
-            unavailableAdminMcpTool("users.enable")
+        handler = { _, args ->
+            val username = args?.get("username")?.stringValue?.trim() ?: ""
+            if (username.isBlank()) {
+                requiredAdminArgument("username")
+            } else {
+                val lookup = lookupKeycloakUserId(httpClient, username)
+                lookupErrorResult("users.enable", lookup) ?: adminActionResult(
+                    setKeycloakUserEnabled(httpClient, (lookup as KeycloakUserLookup.Found).id, enabled = true)
+                )
+            }
         }
     ))
 
     registerTool(McpTool(
         name = "users.disable",
-        description = "Disable a user (currently unavailable: backend not connected)",
+        description = "Disable a Keycloak user via shared KeycloakAdminApi service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -125,15 +249,22 @@ fun McpServer.registerAdminTools(githubInstallationQueries: GithubInstallationQu
             }
         },
         requiredRole = AdminRole.ADMIN,
-        handler = { context, args ->
-            val username = args?.get("username")?.stringValue ?: ""
-            unavailableAdminMcpTool("users.disable")
+        handler = { _, args ->
+            val username = args?.get("username")?.stringValue?.trim() ?: ""
+            if (username.isBlank()) {
+                requiredAdminArgument("username")
+            } else {
+                val lookup = lookupKeycloakUserId(httpClient, username)
+                lookupErrorResult("users.disable", lookup) ?: adminActionResult(
+                    setKeycloakUserEnabled(httpClient, (lookup as KeycloakUserLookup.Found).id, enabled = false)
+                )
+            }
         }
     ))
 
     registerTool(McpTool(
         name = "users.resetPassword",
-        description = "Reset user password (currently unavailable: backend not connected)",
+        description = "Reset a Keycloak user password via shared KeycloakAdminApi service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -141,21 +272,47 @@ fun McpServer.registerAdminTools(githubInstallationQueries: GithubInstallationQu
                     put("type", "string")
                     put("description", "Username")
                 })
+                put("newPassword", buildJsonObject {
+                    put("type", "string")
+                    put("description", "New password")
+                })
+                put("temporary", buildJsonObject {
+                    put("type", "boolean")
+                    put("description", "Require password change on next login")
+                    put("default", true)
+                })
             })
             putJsonArray("required") {
                 add(JsonPrimitive("username"))
+                add(JsonPrimitive("newPassword"))
             }
         },
         requiredRole = AdminRole.ADMIN,
-        handler = { context, args ->
-            val username = args?.get("username")?.stringValue ?: ""
-            unavailableAdminMcpTool("users.resetPassword")
+        handler = { _, args ->
+            val username = args?.get("username")?.stringValue?.trim() ?: ""
+            val newPassword = args?.get("newPassword")?.stringValue ?: ""
+            val temporary = args?.get("temporary")?.boolValue ?: true
+            when {
+                username.isBlank() -> requiredAdminArgument("username")
+                newPassword.isBlank() -> requiredAdminArgument("newPassword")
+                else -> {
+                    val lookup = lookupKeycloakUserId(httpClient, username)
+                    lookupErrorResult("users.resetPassword", lookup) ?: adminActionResult(
+                        resetKeycloakUserPassword(
+                            httpClient,
+                            (lookup as KeycloakUserLookup.Found).id,
+                            newPassword,
+                            temporary
+                        )
+                    )
+                }
+            }
         }
     ))
 
     registerTool(McpTool(
         name = "users.delete",
-        description = "Delete a user (currently unavailable: backend not connected)",
+        description = "Delete a Keycloak user via shared KeycloakAdminApi service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -175,38 +332,38 @@ fun McpServer.registerAdminTools(githubInstallationQueries: GithubInstallationQu
             }
         },
         requiredRole = AdminRole.ADMIN,
-        handler = { context, args ->
-            val username = args?.get("username")?.stringValue ?: ""
+        handler = { _, args ->
+            val username = args?.get("username")?.stringValue?.trim() ?: ""
             val confirm = args?.get("confirm")?.boolValue ?: false
-            if (!confirm) {
-                CallToolResult(
-                    content = listOf(ToolContent.Text(
-                        text = "Deletion not confirmed. Set confirm=true to proceed."
-                    )),
-                    isError = true
-                )
-            } else {
-                unavailableAdminMcpTool("users.delete")
+            when {
+                !confirm -> adminConfirmRequired("Deletion")
+                username.isBlank() -> requiredAdminArgument("username")
+                else -> {
+                    val lookup = lookupKeycloakUserId(httpClient, username)
+                    lookupErrorResult("users.delete", lookup) ?: adminActionResult(
+                        deleteKeycloakUser(httpClient, (lookup as KeycloakUserLookup.Found).id)
+                    )
+                }
             }
         }
     ))
 
     registerTool(McpTool(
         name = "organizations.list",
-        description = "List all organizations (currently unavailable: backend not connected)",
+        description = "List all organizations via shared OrganizationAdminApi service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject { })
         },
         requiredRole = AdminRole.ADMIN,
-        handler = { context, _ ->
-            unavailableAdminMcpTool("organizations.list")
+        handler = { _, _ ->
+            adminOrganizationListResult(listOrganizations(httpClient))
         }
     ))
 
     registerTool(McpTool(
         name = "organizations.create",
-        description = "Create a new organization (currently unavailable: backend not connected)",
+        description = "Create a new organization via shared OrganizationAdminApi service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -225,15 +382,20 @@ fun McpServer.registerAdminTools(githubInstallationQueries: GithubInstallationQu
             }
         },
         requiredRole = AdminRole.ADMIN,
-        handler = { context, args ->
-            val name = args?.get("name")?.stringValue ?: ""
-            unavailableAdminMcpTool("organizations.create")
+        handler = { _, args ->
+            val name = args?.get("name")?.stringValue?.trim() ?: ""
+            val domain = args?.get("domain")?.stringValue?.trim() ?: ""
+            when {
+                name.isBlank() -> requiredAdminArgument("name")
+                domain.isBlank() -> requiredAdminArgument("domain")
+                else -> adminActionResult(createOrganization(httpClient, CreateOrganizationRequest(name, domain)))
+            }
         }
     ))
 
     registerTool(McpTool(
         name = "organizations.delete",
-        description = "Delete an organization (currently unavailable: backend not connected)",
+        description = "Delete an organization by name via shared OrganizationAdminApi service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -253,18 +415,25 @@ fun McpServer.registerAdminTools(githubInstallationQueries: GithubInstallationQu
             }
         },
         requiredRole = AdminRole.ADMIN,
-        handler = { context, args ->
-            val name = args?.get("name")?.stringValue ?: ""
+        handler = { _, args ->
+            val name = args?.get("name")?.stringValue?.trim() ?: ""
             val confirm = args?.get("confirm")?.boolValue ?: false
-            if (!confirm) {
-                CallToolResult(
-                    content = listOf(ToolContent.Text(
-                        text = "Deletion not confirmed. Set confirm=true to proceed."
-                    )),
-                    isError = true
-                )
-            } else {
-                unavailableAdminMcpTool("organizations.delete")
+            when {
+                !confirm -> adminConfirmRequired("Deletion")
+                name.isBlank() -> requiredAdminArgument("name")
+                else -> {
+                    val orgId = findOrganizationIdByName(httpClient, name)
+                    if (orgId == null) {
+                        CallToolResult(
+                            content = listOf(ToolContent.Text(
+                                "operation_unavailable: organizations.delete could not resolve target organization"
+                            )),
+                            isError = true
+                        )
+                    } else {
+                        adminActionResult(deleteOrganization(httpClient, orgId))
+                    }
+                }
             }
         }
     ))

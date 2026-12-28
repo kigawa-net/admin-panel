@@ -13,5 +13,5 @@ fun McpServer.registerAllTools(
 ) {
     registerViewerTools(httpClient)
     registerOperatorTools()
-    registerAdminTools(githubInstallationQueries)
+    registerAdminTools(githubInstallationQueries, httpClient)
 }
