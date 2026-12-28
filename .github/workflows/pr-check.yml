@@ -125,17 +125,30 @@ jobs:
       # 実行に必要な OS ライブラリが入っていない (GitHub のランナーには
       # プリインストールされている)。ここで入れないと export が落ちる。
       - name: Install Playwright OS dependencies
-        run: if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi; $SUDO apt-get update -q && $SUDO apt-get install -y -q libnspr4 libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libxkbcommon0 libasound2t64
-
-      # External Console Registry 等の fail-closed 検証 (#257)。
-      # 論理テストなので Karma + ChromeHeadless で実行する。
-      - name: Run site js tests
-        working-directory: site
-        run: gradle jsTest --no-daemon
+        run: if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi; $SUDO apt-get update -q && $SUDO apt-get install -y -q libnspr4 libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libxkbcommon0 libasound2t64 libcups2 libdrm2 libxext6 libx11-6 libxcb1 libdbus-1-3 libcairo2 libpango-1.0-0
 
       - name: Export Kobweb RELEASE site
         working-directory: site
         run: gradle kobwebExport -PkobwebExportLayout=STATIC -PkobwebBuildTarget=RELEASE --no-daemon
+
+      # External Console Registry 等の fail-closed 検証 (#257)。
+      # 論理テストなので Karma + ChromeHeadless で実行する。
+      # act イメージ(catthehacker/ubuntu)には Chrome が無く、kobwebExport が Playwright 用に
+      # ダウンロードする Chromium(/root/.cache/ms-playwright/chromium-*/chrome-linux/chrome)を
+      # CHROME_BIN に指定して使う。そのため jsTest は export の後に置く(前に置くと
+      # "No binary for ChromeHeadless browser" で落ちる)。
+      - name: Run site js tests
+        working-directory: site
+        run: |
+          CHROME_REAL="$(find /root/.cache/ms-playwright -type f -name chrome -path '*/chrome-linux/*' | head -1)"
+          if [ -z "$CHROME_REAL" ]; then echo "Chromium not found in Playwright cache"; exit 1; fi
+          # act のジョブは root で動くため、Chrome は --no-sandbox 必須
+          # ("Running as root without --no-sandbox is not supported")。
+          # Kotlin/JS の Karma 設定からフラグを足せないため、ラッパーで付ける。
+          printf '#!/bin/sh\nexec "%s" --no-sandbox --disable-dev-shm-usage --disable-gpu "$@"\n' "$CHROME_REAL" > /usr/local/bin/chrome-headless-no-sandbox
+          chmod +x /usr/local/bin/chrome-headless-no-sandbox
+          echo "CHROME_BIN=/usr/local/bin/chrome-headless-no-sandbox -> $CHROME_REAL"
+          CHROME_BIN=/usr/local/bin/chrome-headless-no-sandbox gradle jsTest --no-daemon
 
       - name: Reject DEBUG live-reload code in export
         run: |
