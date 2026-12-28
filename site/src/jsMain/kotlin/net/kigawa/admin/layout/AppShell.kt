@@ -32,6 +32,11 @@ import net.kigawa.admin.auth.KeycloakAuthProvider
 import net.kigawa.admin.auth.PagePermission
 import net.kigawa.admin.auth.RbacPermissions
 import net.kigawa.admin.auth.hasPermission
+import net.kigawa.admin.integrations.ConsoleEntry
+import net.kigawa.admin.integrations.ConsoleLink
+import net.kigawa.admin.integrations.DeploymentEnvironment
+import net.kigawa.admin.integrations.buildConsoleRootLink
+import net.kigawa.admin.integrations.loadConsoleRegistryFromWindow
 import net.kigawa.admin.organizations.Organization
 import net.kigawa.admin.organizations.fetchMyOrganizations
 import org.jetbrains.compose.web.css.Color
@@ -39,7 +44,8 @@ import org.jetbrains.compose.web.css.px
 import org.jetbrains.compose.web.css.rgba
 import kotlinx.coroutines.launch
 
-private data class NavItem(
+/** admin-panel内のKobwebルート(Kobweb routerで遷移する)。 */
+internal data class InternalNavItem(
     val label: String,
     val path: String,
     // 表示に必要な権限(issue #183)。nullなら全ログインユーザーに表示。
@@ -47,13 +53,21 @@ private data class NavItem(
     val permission: PagePermission? = null
 )
 
+/**
+ * 外部Consoleへのランチャー(#257)。admin-panel内のrouteではないため
+ * InternalNavItemと型で分離し、Kobweb routerの遷移対象に混ぜない。
+ */
+internal data class ConsoleNavItem(
+    val entry: ConsoleEntry
+)
+
 private val NAV_ITEMS = listOf(
-    NavItem("ダッシュボード", "/"),
-    NavItem("ネットワークマップ", "/network-map"),
-    NavItem("ユーザー管理", "/users", permission = PagePermission.MANAGE_USERS),
-    NavItem("組織管理", "/organizations"),
-    NavItem("インフラ構成", "/infrastructure", permission = PagePermission.VIEW_INFRASTRUCTURE),
-    NavItem("GitHub App", "/github-app", permission = PagePermission.MANAGE_GITHUB_APP)
+    InternalNavItem("ダッシュボード", "/"),
+    InternalNavItem("ネットワークマップ", "/network-map"),
+    InternalNavItem("ユーザー管理", "/users", permission = PagePermission.MANAGE_USERS),
+    InternalNavItem("組織管理", "/organizations"),
+    InternalNavItem("インフラ構成", "/infrastructure", permission = PagePermission.VIEW_INFRASTRUCTURE),
+    InternalNavItem("GitHub App", "/github-app", permission = PagePermission.MANAGE_GITHUB_APP)
 )
 
 /** ログイン後の全ページを、常時表示のサイドナビゲーション付きレイアウトで包む。 */
@@ -74,6 +88,8 @@ fun AppShell(
     // アカウントメニュー用に認証状態を購読する
     val authState by authProvider.authState.collectAsState()
     val accountScope = rememberCoroutineScope()
+    // 外部Consoleの信頼済み設定(#257)。未設定なら全disabledで表示される。
+    val consoleEntries = remember { loadConsoleRegistryFromWindow() }
 
     // 組織一覧を取得してOrgSwitcher用に保持
     LaunchedEffect(accessToken) {
@@ -140,6 +156,14 @@ fun AppShell(
                     )
                 }
             }
+
+            // 外部Consoleランチャー(#257)。内部routeと違いKobweb routerを使わず、
+            // 検証済みURLを新しいタブ(noopener noreferrer)で開く。
+            // 未設定・無効・capability未公開はリンクにせず説明付きで無効表示する。
+            ConsoleNavigation(
+                items = consoleEntries.map { ConsoleNavItem(it) },
+                rbac = rbac
+            )
 
             // サイドバー下部のアカウントメニュー(Google式アカウント切替え)
             val accountState = authState as? AuthState.Authenticated

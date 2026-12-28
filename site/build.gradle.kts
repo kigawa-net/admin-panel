@@ -29,6 +29,11 @@ kotlin {
                 implementation(libs.kotlinx.serialization.json)
             }
         }
+        val jsTest by getting {
+            dependencies {
+                implementation(kotlin("test"))
+            }
+        }
     }
 }
 
