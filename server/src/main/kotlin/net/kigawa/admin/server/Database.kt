@@ -60,6 +60,17 @@ internal fun initDatabaseSchema() {
                 )
                 """.trimIndent()
             )
+            // k8s-system#220: Watchdogのpingが止まったときのDiscord通知の最終送信時刻。
+            // 単一行(id=1)。通知の二重送信を防ぐCASの比較にも使う。
+            stmt.execute(
+                """
+                CREATE TABLE IF NOT EXISTS watchdog_notify (
+                    id INT PRIMARY KEY,
+                    last_notified_at TIMESTAMP NULL
+                )
+                """.trimIndent()
+            )
+            stmt.execute("INSERT IGNORE INTO watchdog_notify (id, last_notified_at) VALUES (1, NULL)")
             // CI向けシークレット払い出しブローカーの呼び出し元リポジトリ別許可設定。
             // ci_token_policy と同じ運用(管理画面CRUD+起動時シード)にする。
             stmt.execute(
