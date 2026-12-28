@@ -185,9 +185,17 @@ jobs:
 
           for attempt in 1 2; do
             git fetch origin main
-            latest_source="$(git log -1 --format=%H origin/main -- . ':(exclude)k8s/overlays/production/kustomization.yaml')"
-            if [ "$latest_source" != "$SOURCE_SHA" ]; then
-              echo "Skipping obsolete image promotion: source=$SOURCE_SHA latest=$latest_source"
+            # merge commit で main に取り込まれると github.sha は merge commit になるが、
+            # merge commit は tree が親と同じため `git log -1 -- <paths>` は feature commit
+            # を返し、必ず obsolete 扱いで昇格が skip されてしまう(PR #25 で発生)。
+            # SHA 比較の代わりに tree を比較する: SOURCE_SHA が origin/main に含まれていて
+            # kustomization.yaml 以外に差分が無ければ、それが最新のソースである。
+            if ! git merge-base --is-ancestor "$SOURCE_SHA" origin/main; then
+              echo "Skipping image promotion: $SOURCE_SHA is not an ancestor of origin/main"
+              exit 0
+            fi
+            if ! git diff --quiet "$SOURCE_SHA" origin/main -- . ':(exclude)k8s/overlays/production/kustomization.yaml'; then
+              echo "Skipping obsolete image promotion: origin/main has newer source changes than $SOURCE_SHA"
               exit 0
             fi
 
