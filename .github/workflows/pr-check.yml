@@ -38,6 +38,8 @@ jobs:
       MARIADB_DATABASE: admin_panel
       MARIADB_USER: admin_panel
       MARIADB_PASSWORD: ci_test
+      # Integration migration tests must fail if the DB fixture is unavailable.
+      MARIADB_MIGRATION_TEST_REQUIRED: 'true'
     steps:
       - name: Checkout PR
         uses: actions/checkout@v4
@@ -87,6 +89,11 @@ jobs:
             caller_repository VARCHAR(255) PRIMARY KEY,
             allowed_secrets TEXT NOT NULL
           );
+          CREATE TABLE IF NOT EXISTS watchdog_notify (
+            id INT PRIMARY KEY,
+            last_notified_at TIMESTAMP NULL
+          );
+          INSERT IGNORE INTO watchdog_notify (id, last_notified_at) VALUES (1, NULL);
           INSERT INTO ci_token_policy
             (caller_repository, allowed_owner, allowed_repositories, allowed_permissions)
           VALUES
@@ -97,8 +104,48 @@ jobs:
             ('kigawa-net/ai-scheduler', '["harbor-ci-credentials"]');
           SQL
 
+      - name: Verify disposable MariaDB fixture
+        run: |
+          set -euo pipefail
+          CID=$(docker ps -q --filter "ancestor=mariadb:11.4" | head -1)
+          test -n "$CID"
+          DBHOST=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$CID")
+          test -n "$DBHOST"
+          tables=$(mariadb -h "$DBHOST" -P 3306 -uadmin_panel --password=ci_test -N -B admin_panel \
+            -e "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='admin_panel' ORDER BY TABLE_NAME")
+          echo "fixture tables: $tables"
+          for t in ci_token_policy watchdog_ping watchdog_notify ci_secret_policy; do
+            echo "$tables" | grep -qx "$t" || { echo "ERROR: missing fixture table $t"; exit 1; }
+          done
+          if echo "$tables" | grep -qx flyway_schema_history; then
+            echo 'ERROR: fixture must start without flyway history'
+            exit 1
+          fi
+          count=$(mariadb -h "$DBHOST" -P 3306 -uadmin_panel --password=ci_test -N -B admin_panel \
+            -e "SELECT COUNT(*) FROM ci_token_policy WHERE caller_repository='OneServerMC/RpgCore'")
+          test "$count" = "1"
+
       - name: Test and package server
         run: gradle :server:test :server:installDist --no-daemon
+
+      - name: Verify required schema migration tests executed
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          path = 'server/build/test-results/test/TEST-net.kigawa.admin.server.SchemaMigrationTest.xml'
+          root = ET.parse(path).getroot()
+          tests = int(root.attrib.get('tests', '0'))
+          failures = int(root.attrib.get('failures', '0'))
+          errors = int(root.attrib.get('errors', '0'))
+          skipped = int(root.attrib.get('skipped', '0'))
+          print(f'SchemaMigrationTest: tests={tests} failures={failures} errors={errors} skipped={skipped}')
+          if tests < 8:
+              raise SystemExit(f'SchemaMigrationTest executed {tests} tests, expected at least 8')
+          if failures or errors:
+              raise SystemExit('SchemaMigrationTest had failures or errors')
+          if skipped:
+              raise SystemExit('SchemaMigrationTest skipped tests in CI')
+          PY
 
   site:
     name: site-release-export
