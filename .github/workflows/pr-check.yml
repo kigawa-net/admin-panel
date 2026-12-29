@@ -78,8 +78,45 @@ jobs:
             ('OneServerMC/RpgCore', 'OneServerMC', '["infra"]', '{"contents":"write"}');
           SQL
 
+      - name: Verify disposable MariaDB fixture
+        env:
+          DB_CONTAINER: ${{ job.services.mariadb.id }}
+        run: |
+          set -euo pipefail
+          tables=$(docker exec "$DB_CONTAINER" mariadb -N -B -uadmin_panel --password=ci_test admin_panel \
+            -e "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='admin_panel' ORDER BY TABLE_NAME")
+          echo "fixture tables: $tables"
+          echo "$tables" | grep -qx ci_token_policy
+          echo "$tables" | grep -qx watchdog_ping
+          if echo "$tables" | grep -qx flyway_schema_history; then
+            echo 'ERROR: fixture must start without flyway history'
+            exit 1
+          fi
+          count=$(docker exec "$DB_CONTAINER" mariadb -N -B -uadmin_panel --password=ci_test admin_panel \
+            -e "SELECT COUNT(*) FROM ci_token_policy WHERE caller_repository='OneServerMC/RpgCore'")
+          test "$count" = "1"
+
       - name: Test and package server
         run: gradle :server:test :server:installDist --no-daemon
+
+      - name: Verify required schema migration tests executed
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          path = 'server/build/test-results/test/TEST-net.kigawa.admin.server.SchemaMigrationTest.xml'
+          root = ET.parse(path).getroot()
+          tests = int(root.attrib.get('tests', '0'))
+          failures = int(root.attrib.get('failures', '0'))
+          errors = int(root.attrib.get('errors', '0'))
+          skipped = int(root.attrib.get('skipped', '0'))
+          print(f'SchemaMigrationTest: tests={tests} failures={failures} errors={errors} skipped={skipped}')
+          if tests < 8:
+              raise SystemExit(f'SchemaMigrationTest executed {tests} tests, expected at least 8')
+          if failures or errors:
+              raise SystemExit('SchemaMigrationTest had failures or errors')
+          if skipped:
+              raise SystemExit('SchemaMigrationTest skipped tests in CI')
+          PY
 
   site:
     name: site-release-export

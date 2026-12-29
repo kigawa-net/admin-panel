@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.flywaydb.core.Flyway
 import java.sql.Connection
+import javax.sql.DataSource
 
 /**
  * admin-panel専用のMariaDB(admin-panel#64)。CI向けトークン発行ブローカーの呼び出し元
@@ -79,7 +80,10 @@ private fun checkLegacySchemaBeforeBaseline(connection: Connection) {
         }
     }
 
-    if ("flyway_schema_history" in tables || tables.isEmpty()) return
+    if ("flyway_schema_history" in tables) return
+    check(tables.isNotEmpty()) {
+        "Empty admin-panel database; refusing Flyway baseline"
+    }
     check(tables == legacyTables.keys) {
         "Unexpected legacy admin-panel tables; refusing Flyway baseline"
     }
@@ -171,10 +175,12 @@ private fun checkMigratedSchema(connection: Connection) {
  * leave the CI token broker running against a partially migrated database.
  * Flyway's schema history lock serializes concurrent application startups.
  */
-internal fun initDatabaseSchema() {
-    dataSource.connection.use(::checkLegacySchemaBeforeBaseline)
+internal fun initDatabaseSchema() = initDatabaseSchema(dataSource)
+
+internal fun initDatabaseSchema(source: DataSource) {
+    source.connection.use(::checkLegacySchemaBeforeBaseline)
     val flyway = Flyway.configure()
-        .dataSource(dataSource)
+        .dataSource(source)
         .locations("classpath:db/migration")
         .baselineVersion("0")
         .baselineOnMigrate(true)
@@ -182,5 +188,5 @@ internal fun initDatabaseSchema() {
         .load()
     flyway.migrate()
     flyway.validate()
-    dataSource.connection.use(::checkMigratedSchema)
+    source.connection.use(::checkMigratedSchema)
 }
