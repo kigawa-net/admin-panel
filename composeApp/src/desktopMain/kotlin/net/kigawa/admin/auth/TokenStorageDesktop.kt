@@ -25,7 +25,7 @@ class PreferencesTokenStorage : TokenStorage {
             prefs.remove(KEY_REFRESH_TOKEN)
         }
         prefs.putLong(KEY_EXPIRES_AT, session.expiresAt)
-        // 管理者フラグが無い旧保存形式は false(非管理者・安全側)で読まれる
+        // 旧保存形式(is_adminのみ)は roles が無いため空集合(= 権限なし・安全側)になる
         prefs.put(KEY_ROLES, session.roles.joinToString(","))
         prefs.flush()
     }
@@ -36,7 +36,7 @@ class PreferencesTokenStorage : TokenStorage {
         val refreshToken = prefs.get(KEY_REFRESH_TOKEN, null)
         val expiresAt = prefs.getLong(KEY_EXPIRES_AT, 0L)
         val rolesStr = prefs.get(KEY_ROLES, "")
-        val roles = if (rolesStr.isEmpty()) emptyList<String>() else rolesStr.split(",")
+        val roles = if (rolesStr.isEmpty()) emptyList() else rolesStr.split(",").filter { it.isNotBlank() }
         return PersistedSession(username, accessToken, refreshToken, expiresAt, roles)
     }
 

@@ -1,31 +1,60 @@
 package net.kigawa.admin.server.mcp.tools
 
-import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.putJsonArray
+import net.kigawa.admin.server.ActionResultDto
 import net.kigawa.admin.server.AdminRole
+import net.kigawa.admin.server.DrainResultDto
+import net.kigawa.admin.server.deletePod
+import net.kigawa.admin.server.drainNode
+import net.kigawa.admin.server.gracefulNodeShutdown
+import net.kigawa.admin.server.setNodeSchedulable
 import net.kigawa.admin.server.mcp.CallToolResult
 import net.kigawa.admin.server.mcp.McpServer
 import net.kigawa.admin.server.mcp.McpTool
 import net.kigawa.admin.server.mcp.ToolContent
+import net.kigawa.admin.server.mcp.intValue
 import net.kigawa.admin.server.mcp.stringValue
 import net.kigawa.admin.server.mcp.boolValue
 
 /**
- * Until #225 connects an operator tool to a real service, never report a
- * successful mutation. Explicit failure prevents MCP agents from believing
- * that a Kubernetes/SSH operation happened.
+ * operator tool (#225)。REST (`/api/servers/...`) と同じ service 層の関数を共有し、
+ * 実 operation の結果をそのまま返す。成功を偽装しない(client 側で isError と結果を確認できる)。
  */
-internal fun operatorActionUnavailable(toolName: String): CallToolResult =
-    CallToolResult(
-        content = listOf(ToolContent.Text(
-            text = "operation_unavailable: $toolName is not connected to an execution service"
-        )),
-        isError = true,
+private val operatorJson = Json {
+    ignoreUnknownKeys = true
+    explicitNulls = false
+}
+
+internal fun operatorActionResult(result: ActionResultDto): CallToolResult {
+    val text = operatorJson.encodeToString(ActionResultDto.serializer(), result)
+    return CallToolResult(
+        content = listOf(ToolContent.Text(text)),
+        isError = !result.success
     )
+}
+
+internal fun operatorDrainResult(result: DrainResultDto): CallToolResult {
+    val text = operatorJson.encodeToString(DrainResultDto.serializer(), result)
+    return CallToolResult(
+        content = listOf(ToolContent.Text(text)),
+        isError = result.failed > 0
+    )
+}
+
+private fun requiredArgumentError(name: String) = CallToolResult(
+    content = listOf(ToolContent.Text("$name is required")),
+    isError = true
+)
+
+private fun confirmRequired(action: String) = CallToolResult(
+    content = listOf(ToolContent.Text("$action not confirmed. Set confirm=true to proceed.")),
+    isError = true
+)
 
 /**
  * Registers all MCP tools for operator role
@@ -33,7 +62,7 @@ internal fun operatorActionUnavailable(toolName: String): CallToolResult =
 fun McpServer.registerOperatorTools() {
     registerTool(McpTool(
         name = "servers.cordon",
-        description = "Cordon a Kubernetes node (mark as unschedulable) (currently unavailable: backend not connected)",
+        description = "Cordon a Kubernetes node (mark as unschedulable) via shared setNodeSchedulable service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -51,25 +80,20 @@ fun McpServer.registerOperatorTools() {
             }
         },
         requiredRole = AdminRole.OPERATOR,
-        handler = { context, args ->
-            val nodeName = args?.get("nodeName")?.stringValue ?: ""
+        handler = { _, args ->
+            val nodeName = args?.get("nodeName")?.stringValue?.trim() ?: ""
             val confirm = args?.get("confirm")?.boolValue ?: false
-            if (!confirm) {
-                CallToolResult(
-                    content = listOf(ToolContent.Text(
-                        text = "Cordon not confirmed. Set confirm=true to proceed."
-                    )),
-                    isError = true
-                )
-            } else {
-                operatorActionUnavailable("servers.cordon")
+            when {
+                !confirm -> confirmRequired("Cordon")
+                nodeName.isBlank() -> requiredArgumentError("nodeName")
+                else -> operatorActionResult(setNodeSchedulable(nodeName, schedulable = false))
             }
         }
     ))
 
     registerTool(McpTool(
         name = "servers.uncordon",
-        description = "Uncordon a Kubernetes node (mark as schedulable) (currently unavailable: backend not connected)",
+        description = "Uncordon a Kubernetes node (mark as schedulable) via shared setNodeSchedulable service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -87,41 +111,26 @@ fun McpServer.registerOperatorTools() {
             }
         },
         requiredRole = AdminRole.OPERATOR,
-        handler = { context, args ->
-            val nodeName = args?.get("nodeName")?.stringValue ?: ""
+        handler = { _, args ->
+            val nodeName = args?.get("nodeName")?.stringValue?.trim() ?: ""
             val confirm = args?.get("confirm")?.boolValue ?: false
-            if (!confirm) {
-                CallToolResult(
-                    content = listOf(ToolContent.Text(
-                        text = "Uncordon not confirmed. Set confirm=true to proceed."
-                    )),
-                    isError = true
-                )
-            } else {
-                operatorActionUnavailable("servers.uncordon")
+            when {
+                !confirm -> confirmRequired("Uncordon")
+                nodeName.isBlank() -> requiredArgumentError("nodeName")
+                else -> operatorActionResult(setNodeSchedulable(nodeName, schedulable = true))
             }
         }
     ))
 
     registerTool(McpTool(
         name = "servers.drain",
-        description = "Drain a Kubernetes node (evict all pods) (currently unavailable: backend not connected)",
+        description = "Drain a Kubernetes node (evict all non-DaemonSet pods) via shared drainNode service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
                 put("nodeName", buildJsonObject {
                     put("type", "string")
                     put("description", "Name of the node to drain")
-                })
-                put("deleteEmptyDir", buildJsonObject {
-                    put("type", "boolean")
-                    put("description", "Delete emptyDir volumes")
-                    put("default", true)
-                })
-                put("ignoreDaemonSets", buildJsonObject {
-                    put("type", "boolean")
-                    put("description", "Ignore DaemonSet pods")
-                    put("default", true)
                 })
                 put("confirm", buildJsonObject {
                     put("type", "boolean")
@@ -133,31 +142,31 @@ fun McpServer.registerOperatorTools() {
             }
         },
         requiredRole = AdminRole.OPERATOR,
-        handler = { context, args ->
-            val nodeName = args?.get("nodeName")?.stringValue ?: ""
+        handler = { _, args ->
+            val nodeName = args?.get("nodeName")?.stringValue?.trim() ?: ""
             val confirm = args?.get("confirm")?.boolValue ?: false
-            if (!confirm) {
-                CallToolResult(
-                    content = listOf(ToolContent.Text(
-                        text = "Drain not confirmed. Set confirm=true to proceed."
-                    )),
-                    isError = true
-                )
-            } else {
-                operatorActionUnavailable("servers.drain")
+            when {
+                !confirm -> confirmRequired("Drain")
+                nodeName.isBlank() -> requiredArgumentError("nodeName")
+                else -> operatorDrainResult(drainNode(nodeName))
             }
         }
     ))
 
     registerTool(McpTool(
         name = "servers.reboot",
-        description = "Reboot a server gracefully (currently unavailable: backend not connected)",
+        description = "Reboot a server gracefully (cordon/drain then SSH reboot) via shared gracefulNodeShutdown service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
                 put("serverName", buildJsonObject {
                     put("type", "string")
-                    put("description", "Name of the server to reboot")
+                    put("description", "Name of the node to reboot")
+                })
+                put("drainTimeoutSeconds", buildJsonObject {
+                    put("type", "integer")
+                    put("description", "Seconds to wait for drain completion (0-1800)")
+                    put("default", 60)
                 })
                 put("confirm", buildJsonObject {
                     put("type", "boolean")
@@ -169,31 +178,32 @@ fun McpServer.registerOperatorTools() {
             }
         },
         requiredRole = AdminRole.OPERATOR,
-        handler = { context, args ->
-            val serverName = args?.get("serverName")?.stringValue ?: ""
+        handler = { _, args ->
+            val serverName = args?.get("serverName")?.stringValue?.trim() ?: ""
+            val drainTimeout = (args?.get("drainTimeoutSeconds")?.intValue ?: 60).coerceIn(0, 1800)
             val confirm = args?.get("confirm")?.boolValue ?: false
-            if (!confirm) {
-                CallToolResult(
-                    content = listOf(ToolContent.Text(
-                        text = "Reboot not confirmed. Set confirm=true to proceed."
-                    )),
-                    isError = true
-                )
-            } else {
-                operatorActionUnavailable("servers.reboot")
+            when {
+                !confirm -> confirmRequired("Reboot")
+                serverName.isBlank() -> requiredArgumentError("serverName")
+                else -> operatorActionResult(gracefulNodeShutdown(serverName, drainTimeout, reboot = true))
             }
         }
     ))
 
     registerTool(McpTool(
         name = "servers.shutdown",
-        description = "Shutdown a server gracefully (currently unavailable: backend not connected)",
+        description = "Shutdown a server gracefully (cordon/drain then SSH shutdown) via shared gracefulNodeShutdown service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
                 put("serverName", buildJsonObject {
                     put("type", "string")
-                    put("description", "Name of the server to shutdown")
+                    put("description", "Name of the node to shutdown")
+                })
+                put("drainTimeoutSeconds", buildJsonObject {
+                    put("type", "integer")
+                    put("description", "Seconds to wait for drain completion (0-1800)")
+                    put("default", 60)
                 })
                 put("confirm", buildJsonObject {
                     put("type", "boolean")
@@ -205,25 +215,21 @@ fun McpServer.registerOperatorTools() {
             }
         },
         requiredRole = AdminRole.OPERATOR,
-        handler = { context, args ->
-            val serverName = args?.get("serverName")?.stringValue ?: ""
+        handler = { _, args ->
+            val serverName = args?.get("serverName")?.stringValue?.trim() ?: ""
+            val drainTimeout = (args?.get("drainTimeoutSeconds")?.intValue ?: 60).coerceIn(0, 1800)
             val confirm = args?.get("confirm")?.boolValue ?: false
-            if (!confirm) {
-                CallToolResult(
-                    content = listOf(ToolContent.Text(
-                        text = "Shutdown not confirmed. Set confirm=true to proceed."
-                    )),
-                    isError = true
-                )
-            } else {
-                operatorActionUnavailable("servers.shutdown")
+            when {
+                !confirm -> confirmRequired("Shutdown")
+                serverName.isBlank() -> requiredArgumentError("serverName")
+                else -> operatorActionResult(gracefulNodeShutdown(serverName, drainTimeout, reboot = false))
             }
         }
     ))
 
     registerTool(McpTool(
         name = "pods.restart",
-        description = "Restart a pod (currently unavailable: backend not connected)",
+        description = "Restart a pod (deletes the pod; its controller recreates it) via shared deletePod service",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -246,19 +252,15 @@ fun McpServer.registerOperatorTools() {
             }
         },
         requiredRole = AdminRole.OPERATOR,
-        handler = { context, args ->
-            val namespace = args?.get("namespace")?.stringValue ?: ""
-            val podName = args?.get("podName")?.stringValue ?: ""
+        handler = { _, args ->
+            val namespace = args?.get("namespace")?.stringValue?.trim() ?: ""
+            val podName = args?.get("podName")?.stringValue?.trim() ?: ""
             val confirm = args?.get("confirm")?.boolValue ?: false
-            if (!confirm) {
-                CallToolResult(
-                    content = listOf(ToolContent.Text(
-                        text = "Restart not confirmed. Set confirm=true to proceed."
-                    )),
-                    isError = true
-                )
-            } else {
-                operatorActionUnavailable("pods.restart")
+            when {
+                !confirm -> confirmRequired("Restart")
+                namespace.isBlank() -> requiredArgumentError("namespace")
+                podName.isBlank() -> requiredArgumentError("podName")
+                else -> operatorActionResult(deletePod(namespace, podName))
             }
         }
     ))

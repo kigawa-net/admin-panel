@@ -105,6 +105,22 @@ spec:
                   name: admin-panel-github-app
                   key: private-key
                   optional: true
+            # CI向けシークレット払い出しブローカー(POST /api/ci/secrets)が返す
+            # Harbor認証情報。harbor-ci-bws.yaml のBitwardenSecretが自動的に
+            # admin-panel-harbor-ci シークレットへ同期する。未設定の間は当該
+            # エンドポイントが503を返すのみで、他機能には影響しない。
+            - name: HARBOR_CI_USER
+              valueFrom:
+                secretKeyRef:
+                  name: admin-panel-harbor-ci
+                  key: username
+                  optional: true
+            - name: HARBOR_CI_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: admin-panel-harbor-ci
+                  key: password
+                  optional: true
             # サーバー管理画面のシャットダウン/再起動機能が使う、ノード(物理/VMホスト)への
             # SSHログイン用鍵とsudoパスワード。kigawa-net/infra hardware配下の各ノードの
             # Terraformが使っているのと同じBitwarden secretを再利用している(ssh_key_
@@ -190,6 +206,19 @@ spec:
                 secretKeyRef:
                   name: admin-panel-watchdog
                   key: webhook-secret
+                  optional: true
+            # k8s-system#220(続き): Watchdogのpingが止まった(Alertmanager/Prometheus停止の
+            # 疑い)ときにDiscordへ通知するWebhook URL。Alertmanagerのdiscord receiverと
+            # 同じWebhookなので、監視が止まっているときはこの通知だけが届く。
+            # SM-operator廃止(2026-12-17)以降Bitwarden同期が無いためSecretは手動作成:
+            #   kubectl -n kigawa-net-admin-panel create secret generic admin-panel-watchdog-notify \
+            #     --from-literal=webhook-url='<prometheus.ymlのdiscord receiverと同じURL>'
+            # 未設定の間はDiscord通知だけが無効化され、他の機能には影響しない。
+            - name: WATCHDOG_NOTIFY_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: admin-panel-watchdog-notify
+                  key: webhook-url
                   optional: true
           resources:
             requests:

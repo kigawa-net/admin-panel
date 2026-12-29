@@ -92,12 +92,35 @@ class SchemaMigrationTest {
                 """.trimIndent()
             )
             statement.execute(
+                """
+                CREATE TABLE watchdog_notify (
+                  id INT PRIMARY KEY,
+                  last_notified_at TIMESTAMP NULL
+                )
+                """.trimIndent()
+            )
+            statement.execute(
+                """
+                CREATE TABLE ci_secret_policy (
+                  caller_repository VARCHAR(255) PRIMARY KEY,
+                  allowed_secrets TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+            statement.execute(
                 "INSERT INTO ci_token_policy " +
                     "(caller_repository, allowed_owner, allowed_repositories, allowed_permissions) " +
                     "VALUES ('OneServerMC/RpgCore', 'OneServerMC', '[\"infra\"]', '{\"contents\":\"write\"}')"
             )
             statement.execute(
                 "INSERT INTO watchdog_ping (id, last_ping_at) VALUES (1, '2026-01-02 03:04:05')"
+            )
+            statement.execute(
+                "INSERT INTO watchdog_notify (id, last_notified_at) VALUES (1, NULL)"
+            )
+            statement.execute(
+                "INSERT INTO ci_secret_policy (caller_repository, allowed_secrets) " +
+                    "VALUES ('kigawa-net/ai-scheduler', '[\"harbor-ci-credentials\"]')"
             )
             statement.execute("SET FOREIGN_KEY_CHECKS=1")
         }
@@ -199,7 +222,7 @@ class SchemaMigrationTest {
                     val versions = buildList {
                         while (rows.next()) add(rows.getString(1))
                     }
-                    assertEquals(listOf("1", "2", "3"), versions.filterNot { it == "0" })
+                    assertEquals(listOf("1", "2", "3", "4"), versions.filterNot { it == "0" })
                     assertTrue(versions.first() == "0" || versions.first() == "1")
                 }
             }

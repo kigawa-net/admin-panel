@@ -32,8 +32,6 @@ import io.ktor.server.routing.routing
 import io.ktor.utils.io.writeStringUtf8
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -47,9 +45,8 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
-import net.kigawa.admin.server.mcp.McpRequest
-import net.kigawa.admin.server.mcp.McpResponse
 import net.kigawa.admin.server.mcp.McpServerInstance
+import net.kigawa.admin.server.mcp.mcpEndpoint
 
 /** Internal cluster DNS for the kube-prometheus-stack Prometheus service (see kigawa01/k8s-system). */
 internal val prometheusUrl =
@@ -64,19 +61,6 @@ internal val prometheusUrl =
 private val adminPanelActionsAudience =
     System.getenv("ADMIN_PANEL_ACTIONS_AUDIENCE") ?: "https://admin.kigawa.net"
 
-@Serializable
-data class TrafficPoint(
-    @SerialName("timestampSeconds") val timestampSeconds: Long,
-    @SerialName("rxBitsPerSecond") val rxBitsPerSecond: Double,
-    @SerialName("txBitsPerSecond") val txBitsPerSecond: Double
-)
-
-@Serializable
-data class TrafficResponse(
-    @SerialName("rangeMinutes") val rangeMinutes: Int,
-    @SerialName("series") val series: List<TrafficPoint>
-)
-
 /**
  * インフラのリソース利用量グラフ用レスポンス(issue #132)。
  * - physicalHosts: Proxmox rrddata による物理ホスト実使用量(CPU %, メモリ GiB)
@@ -86,7 +70,12 @@ data class TrafficResponse(
 data class InfrastructureResourceUsageResponse(
     @SerialName("rangeMinutes") val rangeMinutes: Int,
     @SerialName("physicalHosts") val physicalHosts: Map<String, PhysicalHostUsageDto> = emptyMap(),
-    @SerialName("k8sNodes") val k8sNodes: Map<String, K8sNodeUsageDto> = emptyMap()
+    @SerialName("k8sNodes") val k8sNodes: Map<String, K8sNodeUsageDto> = emptyMap(),
+    /** ノードごとのホスト実測(node-exporter)。k8sNodes(cAdvisor)とは母集団が違い、
+     * コンテナ外の消費まで含む。取得できなければ空。 */
+    @SerialName("nodeHosts") val nodeHosts: Map<String, K8sNodeUsageDto> = emptyMap(),
+    /** サーバー全体(層ごと)の集約。詳細な内訳と同一レスポンスで返すため追加取得不要。 */
+    @SerialName("totals") val totals: FleetResourceTotals = FleetResourceTotals()
 )
 
 /** K8sノード1台分のグラフ用時系列(issue #132)。 */
@@ -135,24 +124,6 @@ data class ProtectedResourceMetadata(
     @SerialName("authorization_servers") val authorizationServers: List<String> = emptyList(),
     @SerialName("scopes_supported") val scopesSupported: List<String> = emptyList(),
     @SerialName("bearer_methods_supported") val bearerMethodsSupported: List<String> = emptyList(),
-)
-
-@Serializable
-private data class PrometheusQueryRangeResponse(
-    val status: String? = null,
-    val data: PrometheusData? = null
-)
-
-@Serializable
-private data class PrometheusData(
-    val resultType: String? = null,
-    val result: List<PrometheusResult> = emptyList()
-)
-
-@Serializable
-private data class PrometheusResult(
-    val metric: Map<String, String> = emptyMap(),
-    val values: List<JsonElement> = emptyList()
 )
 
 fun main() {
@@ -206,10 +177,18 @@ fun Application.module() {
     if (isDatabaseConfigured) {
         initDatabaseSchema()
         runBlocking { seedCiTokenPolicyIfEmpty() }
+        runBlocking { seedCiSecretPolicyIfEmpty() }
+    }
+
+    // k8s-system#220: Watchdogのpingが止まったら(Alertmanager/Prometheus停止の疑い)、
+    // 監視パイプラインの外にあるadmin-panelからDiscordへ通知する。ダッシュボードの
+    // 表示だけでは誰も見ていないときに気付けないため。
+    if (isWatchdogNotifyConfigured) {
+        startWatchdogStaleNotifier(httpClient, backgroundScope, logger)
     }
 
     // MCP Serverのツール登録(issue #200)
-    net.kigawa.admin.server.mcp.McpServerInstance.initialize(githubInstallationQueries)
+    net.kigawa.admin.server.mcp.McpServerInstance.initialize(githubInstallationQueries, httpClient)
 
     routing {
         get("/health") {
@@ -240,6 +219,39 @@ fun Application.module() {
             }
         }
 
+        // k8s-system#220: AlertmanagerからのWatchdog(dead man's switch) webhook。
+        // Keycloakトークンを持たないAlertmanagerが呼び出すため、共有シークレットで認証する。
+        // (issue #183のRBAC移行時にこのルートが落ち、Alertmanagerが404で通知失敗し続けた)
+        post("/api/watchdog/webhook") {
+            val secret = call.request.header(HttpHeaders.Authorization)?.removePrefix("Bearer ")?.trim()
+            if (!isValidWatchdogSecret(secret)) {
+                call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "invalid secret"))
+                return@post
+            }
+            recordWatchdogPing()
+            call.respond(HttpStatusCode.OK)
+        }
+
+        // k8s-system#220: クラスタ外の外形監視(infra の Cloudflare Worker
+        // external-health-watchdog)向けの死活判定。認証なしで「Watchdogのpingが
+        // 新鮮か」だけを返す(200=正常 / 503=stale・未設定・DB異常)。
+        // admin-panel 自身のDiscord通知が壊れても、監視パイプラインの停止を
+        // クラスタの外から検知できるようにするため。
+        get("/api/watchdog/health") {
+            val status = try {
+                fetchWatchdogStatus()
+            } catch (e: Exception) {
+                logger.warn("watchdog health check failed: {}", e.message)
+                call.respond(HttpStatusCode.ServiceUnavailable, mapOf("status" to "error"))
+                return@get
+            }
+            when {
+                !status.configured -> call.respond(HttpStatusCode.ServiceUnavailable, mapOf("status" to "disabled"))
+                status.isStale -> call.respond(HttpStatusCode.ServiceUnavailable, mapOf("status" to "stale"))
+                else -> call.respond(HttpStatusCode.OK, mapOf("status" to "ok"))
+            }
+        }
+
         // CI-facing broker: custom action -> admin-panel -> GitHub App. Authenticated with the
         // caller's own GitHub Actions OIDC token (verified against GitHub's published JWKS)
         // instead of a shared secret, so there is no static credential to distribute or leak.
@@ -249,15 +261,20 @@ fun Application.module() {
             val presented = call.request.header(HttpHeaders.Authorization)?.removePrefix("Bearer ")?.trim()
             val claims = presented?.let { GithubActionsOidc.verify(httpClient, it, adminPanelActionsAudience) }
             val callerRepository = claims?.repository
+            // issue #227 (観測のみ): 以下の observe* 呼び出しは判定に一切使わない。ログの失敗も握りつぶす。
             if (callerRepository.isNullOrBlank()) {
+                observeCiTokenDecision(false, "unauthenticated", null, null, null, null)
                 call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "invalid or missing OIDC token"))
                 return@post
             }
+            observeConstraintMismatches(claims)
             if (!GithubApp.isConfigured) {
+                observeCiTokenDecision(false, "github_app_not_configured", claims, null, null, null)
                 call.respond(HttpStatusCode.ServiceUnavailable, mapOf("error" to "GitHub App not configured"))
                 return@post
             }
             if (!isDatabaseConfigured) {
+                observeCiTokenDecision(false, "database_not_configured", claims, null, null, null)
                 call.respond(HttpStatusCode.ServiceUnavailable, mapOf("error" to "CI token policy database not configured"))
                 return@post
             }
@@ -270,6 +287,7 @@ fun Application.module() {
                 requestedPermissions = request.permissions
             )
             if (policyError != null) {
+                observeCiTokenDecision(false, "policy_denied", claims, owner, request.repositories, request.permissions)
                 call.respond(HttpStatusCode.Forbidden, mapOf("error" to policyError))
                 return@post
             }
@@ -278,6 +296,7 @@ fun Application.module() {
             // possess. Reject before token mint, without bypassing branch protection.
             val missingGrant = installationPermissionMismatch(request.permissions, installation.permissions)
             if (missingGrant != null) {
+                observeCiTokenDecision(false, "installation_permission_insufficient", claims, owner, request.repositories, request.permissions)
                 logger.warn(
                     "event=ci.token.denied reason=installation_permission_insufficient caller={} owner={} permission={} requested={} granted={}",
                     callerRepository, owner, missingGrant.permission, missingGrant.requested, missingGrant.granted
@@ -303,6 +322,7 @@ fun Application.module() {
             // to a caller if the response doesn't contain the required permissions.
             val missingTokenPermission = installationPermissionMismatch(request.permissions, minted.permissions)
             if (missingTokenPermission != null) {
+                observeCiTokenDecision(false, "token_permission_insufficient", claims, owner, request.repositories, request.permissions)
                 logger.warn(
                     "event=ci.token.denied reason=token_permission_insufficient caller={} owner={} permission={} requested={} granted={}",
                     callerRepository, owner, missingTokenPermission.permission,
@@ -323,12 +343,72 @@ fun Application.module() {
                 "event=ci.token.minted caller={} owner={} repositories={} requestedPermissions={}",
                 callerRepository, owner, request.repositories, request.permissions?.keys?.sorted()
             )
+            observeCiTokenDecision(true, "minted", claims, owner, request.repositories, request.permissions)
             call.respond(minted)
         }
 
+        // CI-facing secret broker: same OIDC trust model as the ci-token broker above.
+        // Verifies the caller's own GitHub Actions OIDC token, checks the verified
+        // `repository` claim against ci_secret_policy, and returns secret bundle values.
+        // Secret VALUES are never logged — only bundle names and the decision.
+        post("/api/ci/secrets") {
+            val presented = call.request.header(HttpHeaders.Authorization)?.removePrefix("Bearer ")?.trim()
+            val claims = presented?.let { GithubActionsOidc.verify(httpClient, it, adminPanelActionsAudience) }
+            val callerRepository = claims?.repository
+            if (callerRepository.isNullOrBlank()) {
+                call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "invalid or missing OIDC token"))
+                return@post
+            }
+            observeConstraintMismatches(claims)
+            if (!isDatabaseConfigured) {
+                call.respond(HttpStatusCode.ServiceUnavailable, mapOf("error" to "CI secret policy database not configured"))
+                return@post
+            }
+            val request = call.receive<CiSecretRequestDto>()
+            val policyError = checkCiSecretRequest(
+                callerRepository = callerRepository,
+                requestedSecrets = request.secrets
+            )
+            if (policyError != null) {
+                logger.warn(
+                    "event=ci.secret.denied reason=policy_denied caller={} secrets={}",
+                    callerRepository, request.secrets
+                )
+                call.respond(HttpStatusCode.Forbidden, mapOf("error" to policyError))
+                return@post
+            }
+            val names = request.secrets.orEmpty()
+            val resolved = names.associateWith { getCiSecretBundle(it) }
+            val unconfigured = resolved.filterValues { it == null }.keys
+            if (unconfigured.isNotEmpty()) {
+                logger.warn(
+                    "event=ci.secret.denied reason=not_configured caller={} secrets={}",
+                    callerRepository, unconfigured.toList()
+                )
+                call.respond(
+                    HttpStatusCode.ServiceUnavailable,
+                    mapOf("error" to "secret bundle(s) not configured on broker: $unconfigured")
+                )
+                return@post
+            }
+            logger.info(
+                "event=ci.secret.minted caller={} secrets={}",
+                callerRepository, names
+            )
+            @Suppress("UNCHECKED_CAST")
+            call.respond(mapOf("secrets" to (resolved as Map<String, Map<String, String>>)))
+        }
+
         // 認証が必要なAPI(issue #183): Keycloakのclient role(viewer/operator/admin)で認可する。
-        // 認証方式が別の /health・/api/kobweb-status・/api/github-app/ci-token は外側に置く。
+        // 認証方式が別の /health・/api/kobweb-status・/api/github-app/ci-token・
+        // /api/watchdog/webhook・/api/watchdog/health は外側に置く。
         authenticate("keycloak") {
+            // k8s-system#220: ダッシュボードのWatchdogStatusCardが参照する最終ping時刻。
+            get("/api/watchdog/status") {
+                requireRole(AdminRole.VIEWER) ?: return@get
+                call.respond(fetchWatchdogStatus())
+            }
+
             get("/api/traffic") {
                 val principal = requireRole(AdminRole.VIEWER) ?: return@get
 
@@ -922,19 +1002,7 @@ fun Application.module() {
                 val rangeMinutes =
                     call.request.queryParameters["rangeMinutes"]?.toIntOrNull()?.coerceIn(15, 1440) ?: 60
 
-                val (physicalHosts, k8sNodes) = coroutineScope<Pair<Map<String, PhysicalHostUsageDto>, Map<String, K8sNodeUsageDto>>> {
-                    val physicalDeferred = async { fetchPhysicalHostUsage(rangeMinutes) }
-                    val k8sDeferred = async { fetchNodeResourceUsageSeries(rangeMinutes) }
-                    physicalDeferred.await() to k8sDeferred.await()
-                }
-
-                call.respond(
-                    InfrastructureResourceUsageResponse(
-                        rangeMinutes = rangeMinutes,
-                        physicalHosts = physicalHosts,
-                        k8sNodes = k8sNodes
-                    )
-                )
+                call.respond(fetchInfrastructureResourceUsage(rangeMinutes))
             }
 
             // インフラのリソース使用量をグルーピングして集約した時系列(issue #147)。
@@ -1104,18 +1172,69 @@ fun Application.module() {
                     call.respond(HttpStatusCode.NotFound, mapOf("error" to "not found"))
                 }
             }
+
+            // ci-secretブローカーが参照する呼び出し元リポジトリ別許可設定
+            // (ci_secret_policy)の管理画面CRUD。管理者限定。ci-policy と同じ運用にする。
+            get("/api/ci/secret-policy") {
+                val principal = requireRole(AdminRole.ADMIN) ?: return@get
+                if (!isDatabaseConfigured) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, mapOf("error" to "CI secret policy database not configured"))
+                    return@get
+                }
+                call.respond(listCiSecretPolicies())
+            }
+
+            put("/api/ci/secret-policy/{callerRepository}") {
+                val principal = requireRole(AdminRole.ADMIN) ?: return@put
+                if (!isDatabaseConfigured) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, mapOf("error" to "CI secret policy database not configured"))
+                    return@put
+                }
+                val callerRepository = call.parameters["callerRepository"]
+                if (callerRepository.isNullOrBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to "missing callerRepository"))
+                    return@put
+                }
+                val request = call.receive<CiSecretPolicyEntryDto>()
+                if (request.callerRepository != callerRepository) {
+                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to "callerRepository mismatch"))
+                    return@put
+                }
+                upsertCiSecretPolicy(request)
+                auditLog(principal, operation = "ci-secret-policy.upsert", target = callerRepository, result = "accepted")
+                call.respond(request)
+            }
+
+            delete("/api/ci/secret-policy/{callerRepository}") {
+                val principal = requireRole(AdminRole.ADMIN) ?: return@delete
+                if (!isDatabaseConfigured) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, mapOf("error" to "CI secret policy database not configured"))
+                    return@delete
+                }
+                val callerRepository = call.parameters["callerRepository"]
+                if (callerRepository.isNullOrBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to "missing callerRepository"))
+                    return@delete
+                }
+                val deleted = deleteCiSecretPolicy(callerRepository)
+                auditLog(
+                    principal,
+                    operation = "ci-secret-policy.delete",
+                    target = callerRepository,
+                    result = if (deleted) "accepted" else "failed"
+                )
+                if (deleted) {
+                    call.respond(HttpStatusCode.OK, mapOf("deleted" to "true"))
+                } else {
+                    call.respond(HttpStatusCode.NotFound, mapOf("error" to "not found"))
+                }
+            }
         }
 
         // MCP endpoint (issue #200): Streamable HTTP transport for MCP
         // Requires authentication with viewer role or higher
         authenticate("mcp") {
-            post("/mcp") {
-                val principal = requireRole(AdminRole.VIEWER) ?: return@post
-                val mcpServer = net.kigawa.admin.server.mcp.McpServerInstance.getInstance()
-                val requestBody = call.receive<McpRequest>()
-                val response = mcpServer.handleCall(call, principal, requestBody)
-                call.respond(response)
-            }
+            mcpEndpoint(McpServerInstance.getInstance())
         }
 
         // OAuth 2.0 Protected Resource Metadata (RFC 9728)
@@ -1152,67 +1271,6 @@ private suspend fun canManageOrganization(
     if (principal.roles.contains(AdminRole.ADMIN)) return true
     val members = listOrganizationMembers(client, orgId) ?: return false
     return members.members.any { it.id == principal.userId }
-}
-
-private suspend fun queryTraffic(client: HttpClient, rangeMinutes: Int): TrafficResponse {
-    val endSeconds = System.currentTimeMillis() / 1000
-    val startSeconds = endSeconds - rangeMinutes * 60L
-    // Aim for roughly one data point per step, capped to keep the response small.
-    val step = (rangeMinutes * 60 / 120).coerceAtLeast(15)
-
-    val rx = queryRange(
-        client,
-        query = "sum(rate(node_network_receive_bytes_total{device=\"wg0\"}[5m])) * 8",
-        start = startSeconds,
-        end = endSeconds,
-        step = step
-    )
-    val tx = queryRange(
-        client,
-        query = "sum(rate(node_network_transmit_bytes_total{device=\"wg0\"}[5m])) * 8",
-        start = startSeconds,
-        end = endSeconds,
-        step = step
-    )
-
-    val rxByTime = rx.toMap()
-    val txByTime = tx.toMap()
-    val timestamps = (rxByTime.keys + txByTime.keys).toSortedSet()
-
-    val series = timestamps.map { timestamp ->
-        TrafficPoint(
-            timestampSeconds = timestamp,
-            rxBitsPerSecond = rxByTime[timestamp] ?: 0.0,
-            txBitsPerSecond = txByTime[timestamp] ?: 0.0
-        )
-    }
-
-    return TrafficResponse(rangeMinutes = rangeMinutes, series = series)
-}
-
-private suspend fun queryRange(
-    client: HttpClient,
-    query: String,
-    start: Long,
-    end: Long,
-    step: Int
-): List<Pair<Long, Double>> {
-    val url = URLBuilder("$prometheusUrl/api/v1/query_range").apply {
-        parameters.append("query", query)
-        parameters.append("start", start.toString())
-        parameters.append("end", end.toString())
-        parameters.append("step", "${step}s")
-    }.buildString()
-
-    val response = client.get(url).body<PrometheusQueryRangeResponse>()
-    val firstSeries = response.data?.result?.firstOrNull() ?: return emptyList()
-
-    return firstSeries.values.mapNotNull { element ->
-        val pair = element.jsonArray
-        val timestamp = pair.getOrNull(0)?.jsonPrimitive?.doubleOrNull?.toLong() ?: return@mapNotNull null
-        val value = pair.getOrNull(1)?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
-        timestamp to value
-    }
 }
 
 /**

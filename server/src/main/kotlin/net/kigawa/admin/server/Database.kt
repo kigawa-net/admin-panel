@@ -61,6 +61,14 @@ private val legacyTables = mapOf(
         "id" to LegacyColumn("int", true, true),
         "last_ping_at" to LegacyColumn("timestamp", true, false),
     ),
+    "watchdog_notify" to mapOf(
+        "id" to LegacyColumn("int", true, true),
+        "last_notified_at" to LegacyColumn("timestamp", false, false),
+    ),
+    "ci_secret_policy" to mapOf(
+        "caller_repository" to LegacyColumn("varchar", true, true, 255),
+        "allowed_secrets" to LegacyColumn("text", true, false),
+    ),
 )
 
 /**

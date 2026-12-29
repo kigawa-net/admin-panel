@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import net.kigawa.admin.auth.RbacPermissions
 import net.kigawa.admin.auth.createHttpClient
 import net.kigawa.admin.common.ErrorStateWithRetry
 
@@ -54,7 +55,7 @@ private data class PendingConfirmation(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OrganizationScreen(accessToken: String, isAdmin: Boolean, onBack: () -> Unit) {
+fun OrganizationScreen(accessToken: String, rbac: RbacPermissions, onBack: () -> Unit) {
     var state by remember { mutableStateOf<OrganizationListUiState>(OrganizationListUiState.Loading) }
     var refreshKey by remember { mutableStateOf(0) }
     var pendingConfirmation by remember { mutableStateOf<PendingConfirmation?>(null) }
@@ -66,7 +67,7 @@ fun OrganizationScreen(accessToken: String, isAdmin: Boolean, onBack: () -> Unit
 
     LaunchedEffect(accessToken, refreshKey) {
         state = try {
-            val organizations = if (isAdmin) {
+            val organizations = if (rbac.isAdmin) {
                 fetchOrganizations(httpClient, accessToken).organizations
             } else {
                 fetchMyOrganizations(httpClient, accessToken).organizations
@@ -138,7 +139,7 @@ fun OrganizationScreen(accessToken: String, isAdmin: Boolean, onBack: () -> Unit
                     }
                     if (current.organizations.isEmpty()) {
                         Text(
-                            text = if (isAdmin) "組織はまだありません" else "所属している組織はまだありません",
+                            text = if (rbac.isAdmin) "組織はまだありません" else "所属している組織はまだありません",
                             modifier = Modifier.align(Alignment.CenterHorizontally).padding(24.dp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -150,7 +151,7 @@ fun OrganizationScreen(accessToken: String, isAdmin: Boolean, onBack: () -> Unit
                         items(current.organizations) { org ->
                             OrganizationCard(
                                 organization = org,
-                                canDelete = isAdmin,
+                                canDelete = rbac.isAdmin,
                                 onManageMembers = { selectedOrg = org },
                                 onDelete = {
                                     pendingConfirmation = PendingConfirmation(

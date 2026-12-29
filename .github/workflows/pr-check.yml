@@ -13,7 +13,9 @@ concurrency:
 jobs:
   server:
     name: server-test-build
-    runs-on: ubuntu-latest
+    # ubuntu-latest は ubuntu26.04(resolute) に移行し、既定の apt ソースに
+    # mariadb-client が無く schema 初期化が落ちる。site と同じ 24.04 に固定する。
+    runs-on: ubuntu-24.04
     services:
       mariadb:
         image: mariadb:11.4
@@ -22,15 +24,16 @@ jobs:
           MARIADB_USER: admin_panel
           MARIADB_PASSWORD: ci_test
           MARIADB_ROOT_PASSWORD: ci_root_test
-        ports:
-          - 3306:3306
+        # ports は付けない。runner の dind を複数ジョブで共有するため、
+        # ホストポートの publish は並列ジョブと競合する (Bind for 0.0.0.0:3306 failed)。
+        # 同じジョブネットワーク上のホスト名で接続する。
         options: >-
           --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval=10s
           --health-timeout=5s
           --health-retries=20
     env:
-      MARIADB_HOST: 127.0.0.1
+      MARIADB_HOST: mariadb
       MARIADB_PORT: '3306'
       MARIADB_DATABASE: admin_panel
       MARIADB_USER: admin_panel
@@ -57,11 +60,21 @@ jobs:
       # Existing CiTokenPolicyTest reads the repository from MariaDB. Provide
       # a disposable database and the same default policy as production seeding.
       # No production secrets or persistent databases are used by this job.
+      # NOTE: act (Forgejo runner) では job.services.<id>.id が空になるため
+      # docker exec は使えない。ジョブネットワーク上のホスト名で接続する。
       - name: Initialize test-only MariaDB schema and policy
-        env:
-          DB_CONTAINER: ${{ job.services.mariadb.id }}
         run: |
-          docker exec -i "$DB_CONTAINER" mariadb -uadmin_panel --password=ci_test admin_panel <<'SQL'
+          if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi
+          $SUDO apt-get update -q && $SUDO apt-get install -y -q mariadb-client
+          # runner差異吸収: serviceコンテナのホスト名解決が効かない環境があるため、
+          # ancestor イメージでコンテナを特定してIP直指定で接続する。
+          CID=$(docker ps -q --filter "ancestor=mariadb:11.4" | head -1)
+          if [ -z "$CID" ]; then echo "mariadb service container not found"; docker ps; exit 1; fi
+          DBHOST=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$CID")
+          if [ -z "$DBHOST" ]; then echo "could not resolve mariadb container IP"; exit 1; fi
+          # 後続ステップ(Gradleテスト)の MARIADB_HOST をIPで上書きする。
+          echo "MARIADB_HOST=$DBHOST" >> "$GITHUB_ENV"
+          mariadb -h "$DBHOST" -P 3306 -uadmin_panel --password=ci_test admin_panel <<'SQL'
           CREATE TABLE IF NOT EXISTS ci_token_policy (
             caller_repository VARCHAR(255) PRIMARY KEY,
             allowed_owner VARCHAR(255) NOT NULL,
@@ -72,27 +85,43 @@ jobs:
             id INT PRIMARY KEY,
             last_ping_at TIMESTAMP NOT NULL
           );
+          CREATE TABLE IF NOT EXISTS ci_secret_policy (
+            caller_repository VARCHAR(255) PRIMARY KEY,
+            allowed_secrets TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS watchdog_notify (
+            id INT PRIMARY KEY,
+            last_notified_at TIMESTAMP NULL
+          );
+          INSERT IGNORE INTO watchdog_notify (id, last_notified_at) VALUES (1, NULL);
           INSERT INTO ci_token_policy
             (caller_repository, allowed_owner, allowed_repositories, allowed_permissions)
           VALUES
             ('OneServerMC/RpgCore', 'OneServerMC', '["infra"]', '{"contents":"write"}');
+          INSERT INTO ci_secret_policy
+            (caller_repository, allowed_secrets)
+          VALUES
+            ('kigawa-net/ai-scheduler', '["harbor-ci-credentials"]');
           SQL
 
       - name: Verify disposable MariaDB fixture
-        env:
-          DB_CONTAINER: ${{ job.services.mariadb.id }}
         run: |
           set -euo pipefail
-          tables=$(docker exec "$DB_CONTAINER" mariadb -N -B -uadmin_panel --password=ci_test admin_panel \
+          CID=$(docker ps -q --filter "ancestor=mariadb:11.4" | head -1)
+          test -n "$CID"
+          DBHOST=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$CID")
+          test -n "$DBHOST"
+          tables=$(mariadb -h "$DBHOST" -P 3306 -uadmin_panel --password=ci_test -N -B admin_panel \
             -e "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='admin_panel' ORDER BY TABLE_NAME")
           echo "fixture tables: $tables"
-          echo "$tables" | grep -qx ci_token_policy
-          echo "$tables" | grep -qx watchdog_ping
+          for t in ci_token_policy watchdog_ping watchdog_notify ci_secret_policy; do
+            echo "$tables" | grep -qx "$t" || { echo "ERROR: missing fixture table $t"; exit 1; }
+          done
           if echo "$tables" | grep -qx flyway_schema_history; then
             echo 'ERROR: fixture must start without flyway history'
             exit 1
           fi
-          count=$(docker exec "$DB_CONTAINER" mariadb -N -B -uadmin_panel --password=ci_test admin_panel \
+          count=$(mariadb -h "$DBHOST" -P 3306 -uadmin_panel --password=ci_test -N -B admin_panel \
             -e "SELECT COUNT(*) FROM ci_token_policy WHERE caller_repository='OneServerMC/RpgCore'")
           test "$count" = "1"
 
@@ -120,7 +149,8 @@ jobs:
 
   site:
     name: site-release-export
-    runs-on: ubuntu-latest
+    # ubuntu-latest は ubuntu26.04 に移行し、Playwright が chromium 未対応で落ちる。
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout PR
         uses: actions/checkout@v4
@@ -138,9 +168,34 @@ jobs:
         with:
           gradle-version: '8.14.2'
 
+      # act イメージは最小構成で、kobwebExport が使う Playwright (Chromium) の
+      # 実行に必要な OS ライブラリが入っていない (GitHub のランナーには
+      # プリインストールされている)。ここで入れないと export が落ちる。
+      - name: Install Playwright OS dependencies
+        run: if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi; $SUDO apt-get update -q && $SUDO apt-get install -y -q libnspr4 libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libxkbcommon0 libasound2t64 libcups2 libdrm2 libxext6 libx11-6 libxcb1 libdbus-1-3 libcairo2 libpango-1.0-0
+
       - name: Export Kobweb RELEASE site
         working-directory: site
         run: gradle kobwebExport -PkobwebExportLayout=STATIC -PkobwebBuildTarget=RELEASE --no-daemon
+
+      # External Console Registry 等の fail-closed 検証 (#257)。
+      # 論理テストなので Karma + ChromeHeadless で実行する。
+      # act イメージ(catthehacker/ubuntu)には Chrome が無く、kobwebExport が Playwright 用に
+      # ダウンロードする Chromium(/root/.cache/ms-playwright/chromium-*/chrome-linux/chrome)を
+      # CHROME_BIN に指定して使う。そのため jsTest は export の後に置く(前に置くと
+      # "No binary for ChromeHeadless browser" で落ちる)。
+      - name: Run site js tests
+        working-directory: site
+        run: |
+          CHROME_REAL="$(find /root/.cache/ms-playwright -type f -name chrome -path '*/chrome-linux/*' | head -1)"
+          if [ -z "$CHROME_REAL" ]; then echo "Chromium not found in Playwright cache"; exit 1; fi
+          # act のジョブは root で動くため、Chrome は --no-sandbox 必須
+          # ("Running as root without --no-sandbox is not supported")。
+          # Kotlin/JS の Karma 設定からフラグを足せないため、ラッパーで付ける。
+          printf '#!/bin/sh\nexec "%s" --no-sandbox --disable-dev-shm-usage --disable-gpu "$@"\n' "$CHROME_REAL" > /usr/local/bin/chrome-headless-no-sandbox
+          chmod +x /usr/local/bin/chrome-headless-no-sandbox
+          echo "CHROME_BIN=/usr/local/bin/chrome-headless-no-sandbox -> $CHROME_REAL"
+          CHROME_BIN=/usr/local/bin/chrome-headless-no-sandbox gradle jsTest --no-daemon
 
       - name: Reject DEBUG live-reload code in export
         run: |

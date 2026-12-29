@@ -24,6 +24,7 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import net.kigawa.admin.auth.RbacPermissions
 import net.kigawa.admin.common.ErrorStateWithRetry
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.placeholder
@@ -40,7 +41,7 @@ private sealed class GithubAppUiState {
 }
 
 @Composable
-fun GithubAppPage(accessToken: String, onBack: () -> Unit) {
+fun GithubAppPage(accessToken: String, rbac: RbacPermissions, onBack: () -> Unit) {
     var state by remember { mutableStateOf<GithubAppUiState>(GithubAppUiState.Loading) }
     var refreshKey by remember { mutableStateOf(0) }
     val httpClient = remember {
@@ -95,7 +96,13 @@ fun GithubAppPage(accessToken: String, onBack: () -> Unit) {
                     SpanText("インストール済みのGitHub Appがありません")
                 } else {
                     current.installations.forEach { installation ->
-                        InstallationCard(installation = installation, httpClient = httpClient, accessToken = accessToken)
+                        InstallationCard(
+                            installation = installation,
+                            httpClient = httpClient,
+                            accessToken = accessToken,
+                            // token発行は admin ロールのみ(表示制御はUX用。境界はサーバー側)
+                            canManage = rbac.canManageGithubApp
+                        )
                     }
                 }
             }
@@ -104,7 +111,9 @@ fun GithubAppPage(accessToken: String, onBack: () -> Unit) {
                 httpClient = httpClient,
                 accessToken = accessToken,
                 refreshKey = policyRefreshKey,
-                onChanged = { policyRefreshKey++ }
+                onChanged = { policyRefreshKey++ },
+                // CI token policy の編集は admin ロールのみ(表示制御はUX用。境界はサーバー側)
+                canManage = rbac.canManageGithubApp
             )
         }
     }
@@ -120,7 +129,8 @@ private fun CiTokenPolicySection(
     httpClient: HttpClient,
     accessToken: String,
     refreshKey: Int,
-    onChanged: () -> Unit
+    onChanged: () -> Unit,
+    canManage: Boolean
 ) {
     var policies by remember { mutableStateOf<List<CiTokenPolicyEntry>?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -198,7 +208,7 @@ private fun CiTokenPolicySection(
                             allowedRepositoriesInput = entry.allowedRepositories.joinToString(", ")
                             allowedPermissionsInput = entry.allowedPermissions.entries.joinToString(", ") { (k, v) -> "$k:$v" }
                             formError = null
-                        }) { SpanText("編集") }
+                        }, enabled = canManage) { SpanText("編集") }
                         Button(onClick = {
                             scope.launch {
                                 try {
@@ -209,7 +219,7 @@ private fun CiTokenPolicySection(
                                     loadError = "削除に失敗しました"
                                 }
                             }
-                        }) { SpanText("削除", modifier = Modifier.color(Color("#E34948"))) }
+                        }, enabled = canManage) { SpanText("削除", modifier = Modifier.color(Color("#E34948"))) }
                     }
                 }
             }
@@ -292,7 +302,7 @@ private fun CiTokenPolicySection(
                         saving = false
                     }
                 },
-                enabled = !saving
+                enabled = !saving && canManage
             ) {
                 SpanText(if (saving) "保存中..." else if (editingCallerRepository != null) "更新" else "追加")
             }
@@ -305,7 +315,12 @@ private fun CiTokenPolicySection(
 }
 
 @Composable
-private fun InstallationCard(installation: GithubInstallation, httpClient: HttpClient, accessToken: String) {
+private fun InstallationCard(
+    installation: GithubInstallation,
+    httpClient: HttpClient,
+    accessToken: String,
+    canManage: Boolean
+) {
     var repositoriesInput by remember { mutableStateOf("") }
     var issuedToken by remember { mutableStateOf<GithubInstallationTokenResponse?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -376,7 +391,7 @@ private fun InstallationCard(installation: GithubInstallation, httpClient: HttpC
                         }
                     }
                 },
-                enabled = !issuing
+                enabled = !issuing && canManage
             ) {
                 SpanText(if (issuing) "発行中..." else "トークン発行")
             }

@@ -64,12 +64,13 @@ data class NodeUsageUiState(
 
 /**
  * インフラのリソース利用量グラフ(issue #132)。
- * 物理ホスト(Proxmox rrddata)のCPU/メモリを、時間範囲セレクタ(1時間/6時間/24時間)付きで
+ * 上部にサーバー全体のサマリー(物理ホスト全体・K8sノード全体の合算)を置き、その下に
+ * 物理ホスト(Proxmox rrddata)ごとのCPU/メモリを、時間範囲セレクタ(1時間/6時間/24時間)付きで
  * 表示する。K8sノードごとのグラフはノードの詳細カードへ移設した(issue #168)ため、
  * ノード分は[NodeResourceUsageCharts]が各ノードカード内で描画する。
  *
- * レスポンスに物理ホスト分とノード分が同時に含まれるため、取得はページ側で1回だけ行い、
- * ここでは物理ホスト分の描画と期間選択の受け持ちだけを行う。
+ * レスポンスに物理ホスト分・ノード分・全体集計が同時に含まれるため、取得はページ側で
+ * 1回だけ行い、ここでは描画と期間選択の受け持ちだけを行う。
  *
  * @param data ページ側で取得したレスポンス。取得前・取得失敗時はnull。
  * @param onRangeChange 期間選択の変更をページ側の取得状態へ伝える。
@@ -96,7 +97,7 @@ fun ResourceUsageSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SpanText("物理ホストのリソース利用量", modifier = Modifier.fontWeight(FontWeight.Bold).fontSize(FontSize.Medium))
+            SpanText("サーバー全体のリソース使用状況", modifier = Modifier.fontWeight(FontWeight.Bold).fontSize(FontSize.Medium))
             Row(horizontalArrangement = Arrangement.spacedBy(8.px)) {
                 RANGE_OPTIONS.forEach { (minutes, label) ->
                     val active = rangeMinutes == minutes
@@ -127,7 +128,13 @@ fun ResourceUsageSection(
             )
             data != null -> {
                 val response = data!!
+                // 全体サマリー(層ごとの合算)。詳細な内訳と同一レスポンスで届くため追加取得しない。
+                FleetTotalsBlock(response = response, rangeMinutes = rangeMinutes)
                 if (response.physicalHosts.isNotEmpty()) {
+                    SpanText(
+                        "物理ホスト別の内訳",
+                        modifier = Modifier.fontWeight(FontWeight.Bold).fontSize(FontSize.Small).padding(top = 4.px)
+                    )
                     response.physicalHosts.entries.sortedBy { it.key }.forEach { (hostName, series) ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -157,16 +164,151 @@ fun ResourceUsageSection(
                             )
                         }
                     }
-                }
-                // K8sノードごとのグラフはノードの詳細カードへ移設した(issue #168)。
-                // ここでは物理ホスト分だけを描画する。
-                if (response.physicalHosts.isEmpty()) {
+                } else {
                     SpanText(
                         "物理ホストのリソース使用量データがありません",
                         modifier = Modifier.color(Colors.Gray).fontSize(FontSize.Small)
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * サーバー全体のリソース使用状況(測定元ごとの合算)。
+ *
+ * 3つの行は**別々の測定**で、母集団が違うため合算しない:
+ *  - 物理ホスト(Proxmox): ハイパーバイザの実消費。自機のVMを含む。
+ *  - K8sノード(実機): node-exporter の /proc/stat 由来。コンテナ外の消費まで含む。
+ *  - K8sノード(コンテナ): cAdvisor の kubepods 配下のみ。OS・システムプロセス分を含まない。
+ *
+ * 物理ホスト行とK8sノード行はVMで重複する。逆に、スタンドアロン物理ノードは
+ * K8sノード(実機)行に入っており、ハードウェアの姿はこの3行で揃う。
+ */
+@Composable
+private fun FleetTotalsBlock(response: ResourceUsageResponse, rangeMinutes: Int) {
+    val physical = response.totals.physicalHosts
+    val containers = response.totals.k8sNodes
+    val hostMeasured = aggregateNodeSeries(response.nodeHosts)
+    if (physical == null && containers == null && hostMeasured == null) {
+        SpanText(
+            "サーバー全体の集計データがありません",
+            modifier = Modifier.color(Colors.Gray).fontSize(FontSize.Small)
+        )
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.px)) {
+        physical?.let { series ->
+            FleetLayerCard(
+                title = "物理ホスト全体(Proxmox)",
+                memberLabel = "${series.memberCount}台",
+                note = "ハイパーバイザの実消費(自機のVMを含む)",
+                cpuPoints = series.cpuCores,
+                cpuCapacity = series.cpuCapacityCores,
+                memPoints = series.memGiB,
+                memCapacity = series.memCapacityGiB,
+                keyPrefix = "fleet-phys",
+                rangeMinutes = rangeMinutes
+            )
+        }
+        hostMeasured?.let { series ->
+            FleetLayerCard(
+                title = "K8sノード全体(実機)",
+                memberLabel = "${series.memberCount}ノード",
+                note = "node-exporterによるホスト実測(iowait除く)",
+                cpuPoints = series.cpuCores,
+                cpuCapacity = series.cpuCapacityCores,
+                memPoints = series.memGiB,
+                memCapacity = series.memCapacityGiB,
+                keyPrefix = "fleet-nodehost",
+                rangeMinutes = rangeMinutes
+            )
+        }
+        containers?.let { series ->
+            FleetLayerCard(
+                title = "K8sノード全体(コンテナ)",
+                memberLabel = "${series.memberCount}ノード",
+                note = "cAdvisorによるPod消費(OS分を含まない)",
+                cpuPoints = series.cpuCores,
+                cpuCapacity = series.cpuCapacityCores,
+                memPoints = series.memGiB,
+                memCapacity = series.memCapacityGiB,
+                keyPrefix = "fleet-k8s",
+                rangeMinutes = rangeMinutes
+            )
+        }
+        SpanText(
+            "※ 各行は測定元が違うため合算できません。物理ホスト行は自機のVMを含みK8sノード行と重複します" +
+                "(スタンドアロン物理ノードはK8sノードの実機行に入ります)。",
+            modifier = Modifier.color(Colors.Gray).fontSize(FontSize.Small)
+        )
+        SpanText(
+            "※ 「実機」はホスト全体(/proc/stat)、「コンテナ」はPodのみです。両者の差はコンテナ外の消費です。",
+            modifier = Modifier.color(Colors.Gray).fontSize(FontSize.Small)
+        )
+    }
+}
+
+/** 層(物理ホスト全体 / K8sノード全体)1つ分のカード。CPU・メモリの2本のグラフを持つ。 */
+@Composable
+private fun FleetLayerCard(
+    title: String,
+    memberLabel: String,
+    note: String,
+    cpuPoints: List<ResourceUsagePoint>,
+    cpuCapacity: Double?,
+    memPoints: List<ResourceUsagePoint>,
+    memCapacity: Double?,
+    keyPrefix: String,
+    rangeMinutes: Int
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(12.px)
+            .backgroundColor(rgba(0, 0, 0, 0.03))
+            .borderRadius(8.px),
+        verticalArrangement = Arrangement.spacedBy(8.px)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.px),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SpanText(title, modifier = Modifier.fontWeight(FontWeight.Bold).fontSize(FontSize.Medium))
+                SpanText(memberLabel, modifier = Modifier.fontSize(FontSize.Small).color(Colors.Gray))
+            }
+            SpanText(note, modifier = Modifier.fontSize(FontSize.Small).color(Colors.Gray))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.px)
+        ) {
+            UsageChartCard(
+                title = "CPU",
+                points = cpuPoints,
+                fixedMax = cpuCapacity,
+                color = CPU_COLOR,
+                canvasId = "$keyPrefix-cpu-$rangeMinutes",
+                formatValue = { v -> "${round(v * 100) / 100}コア" },
+                capacityValue = cpuCapacity,
+                capacityLabel = cpuCapacity?.let { "容量 ${round(it * 100) / 100}コア" }
+            )
+            UsageChartCard(
+                title = "メモリ",
+                points = memPoints,
+                fixedMax = memCapacity,
+                color = MEMORY_COLOR,
+                canvasId = "$keyPrefix-mem-$rangeMinutes",
+                formatValue = { v -> "${round(v * 10) / 10} GiB" },
+                capacityValue = memCapacity,
+                capacityLabel = memCapacity?.let { "容量 ${round(it * 10) / 10} GiB" }
+            )
         }
     }
 }

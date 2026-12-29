@@ -14,7 +14,13 @@ concurrency:
 
 jobs:
   build-push:
-    runs-on: ubuntu-latest
+    # manifest 自動昇格の merge 自体は paths-ignore で除外しているが、
+    # push イベントの paths 評価が効かない場合の決定論的な二重防止として、
+    # tag-bump コミット直後の run はここで skip する(無限ループ防止。#242)。
+    if: "!startsWith(github.event.head_commit.message, 'chore: update admin-panel image tag')"
+    # ubuntu-latest は ubuntu26.04 に移行し、kobwebExport が使う Playwright が
+    # chromium 未対応で落ちる。対応済みの 24.04 に固定する。
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       pull-requests: write
@@ -28,7 +34,50 @@ jobs:
       # App認証を使わない。
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 昇格ステップはこの shallow clone から Forgejo へ branch を push する。
+          # fetch-depth: 1 のままだと "shallow update not allowed" で拒否され、
+          # manifest promotion が毎回失敗する。履歴全体を取得する。
+          fetch-depth: 0
 
+      # Forgejo(正)の main を GitHub main へ fast-forward する(#283)。
+      # 機能 PR が GitHub 側でマージされると Forgejo main が stale のまま進み、
+      #   - promote の squash が古い Forgejo main を親にしたコミットを作り、
+      #     Forgejo→GitHub の鏡像が non-FF で GitHub main を上書きして
+      #     GitHub 側のマージコミットが履歴から孤立する(#297/#299/#300)。
+      #   - さらにビルドが早期に失敗して promote が走らないと、鏡像が GitHub main を
+      #     Forgejo 側へ戻したままとなり、**マージした内容ごと消える**(#301)。
+      # ここをビルドの前倒しにしておけば、Harbor ログイン等で失敗しても
+      # GitHub のマージが Forgejo に反映され、鏡像の同期がすべて fast-forward になる。
+      # 分岐している場合(Forgejo 側に固有のコミット)は force せず警告する。
+      - name: Sync Forgejo main to GitHub main (fast-forward only)
+        shell: bash
+        env:
+          GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
+        run: |
+          set -uo pipefail
+          if [ -z "${GIT_TOKEN:-}" ]; then
+            echo "::warning::GIT_TOKEN が未設定のため Forgejo main の同期をスキップします"
+            exit 0
+          fi
+          forgejo_remote="https://ci-bot:${GIT_TOKEN}@git.kigawa.net/kigawa-net/admin-panel.git"
+          if ! git fetch "$forgejo_remote" "+refs/heads/main:refs/remotes/forgejo/sync-base"; then
+            echo "::warning::Forgejo main を取得できません。同期をスキップします"
+            exit 0
+          fi
+          github_main="$(git rev-parse HEAD)"
+          forgejo_main="$(git rev-parse refs/remotes/forgejo/sync-base)"
+          if [ "$github_main" = "$forgejo_main" ]; then
+            echo "Forgejo main は GitHub main と同一 ($github_main)"
+          elif git merge-base --is-ancestor "$forgejo_main" "$github_main"; then
+            if git push "$forgejo_remote" "$github_main:main"; then
+              echo "Forgejo main を fast-forward しました: $forgejo_main -> $github_main"
+            else
+              echo "::warning::Forgejo main への fast-forward push に失敗しました"
+            fi
+          else
+            echo "::warning::Forgejo main と GitHub main が分岐しています。force はしません(要確認) forgejo=$forgejo_main github=$github_main"
+          fi
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -40,6 +89,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.14.2'
+
+      # act イメージは最小構成で、kobwebExport が使う Playwright (Chromium) の
+      # 実行に必要な OS ライブラリが入っていない (GitHub のランナーには
+      # プリインストールされている)。ここで入れないと export が落ちる。
+      - name: Install Playwright OS dependencies
+        run: if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi; $SUDO apt-get update -q && $SUDO apt-get install -y -q libnspr4 libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libxkbcommon0 libasound2t64
 
       - name: Export kobweb site
         working-directory: site
@@ -65,7 +120,7 @@ jobs:
         uses: docker/login-action@v3
         with:
           registry: harbor.kigawa.net
-          username: robot$kigawa-net
+          username: robot$forgejo-ci
           password: ${{ secrets.HARBOR_PASS }}
 
       - name: Build and push frontend
@@ -94,27 +149,57 @@ jobs:
       # Always base the manifest PR on the latest main, not the checkout SHA
       # from before the (potentially long-running) Docker build.
       - name: Promote image tag through a fresh manifest PR
+        # act の既定シェルでは bash 固有の記法で落ちるため bash を明示する。
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
           SOURCE_SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          REPO: kigawa-net/admin-panel
+          API: https://git.kigawa.net/api/v1
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@kigawa.net"
+
+          # GitHub Actions の checkout では origin=github のため、そのままでは
+          # Forgejo 上に昇格ブランチが存在せず PR 作成が失敗する。GIT_TOKEN
+          # (Forgejo の repo 書き込みトークン) が無い場合は自動昇格できない
+          # ので、警告して成功扱いで抜ける (手動昇格が必要)。
+          if [ -z "${GIT_TOKEN:-}" ]; then
+            echo "::warning::GIT_TOKEN が未設定のため manifest 自動昇格をスキップします。手動で k8s/overlays/production/kustomization.yaml の newTag を main-$SOURCE_SHA に更新してください。"
+            exit 0
+          fi
+          # Forgejo リモートへ昇格ブランチを直接 push する (origin は github)。
+          forgejo_remote="https://ci-bot:${GIT_TOKEN}@git.kigawa.net/kigawa-net/admin-panel.git"
+
+          api() {
+            local method="$1" path="$2" body="${3:-}"
+            if [ -n "$body" ]; then
+              curl -sf -X "$method" -H "Authorization: token ${GIT_TOKEN}" -H "Content-Type: application/json" -d "$body" "${API}${path}"
+            else
+              curl -sf -X "$method" -H "Authorization: token ${GIT_TOKEN}" "${API}${path}"
+            fi
+          }
 
           for attempt in 1 2; do
             git fetch origin main
-            # The manifest tag bump is intentionally excluded: it is generated
-            # output, not an application build source revision.
-            latest_source="$(git log -1 --format=%H origin/main -- . ':(exclude)k8s/overlays/production/kustomization.yaml')"
-            if [ "$latest_source" != "$SOURCE_SHA" ]; then
-              echo "Skipping obsolete image promotion: source=$SOURCE_SHA latest=$latest_source"
+            # merge commit で main に取り込まれると github.sha は merge commit になるが、
+            # merge commit は tree が親と同じため `git log -1 -- <paths>` は feature commit
+            # を返し、必ず obsolete 扱いで昇格が skip されてしまう(PR #25 で発生)。
+            # SHA 比較の代わりに tree を比較する: SOURCE_SHA が origin/main に含まれていて
+            # kustomization.yaml 以外に差分が無ければ、それが最新のソースである。
+            if ! git merge-base --is-ancestor "$SOURCE_SHA" origin/main; then
+              echo "Skipping image promotion: $SOURCE_SHA is not an ancestor of origin/main"
+              exit 0
+            fi
+            if ! git diff --quiet "$SOURCE_SHA" origin/main -- . ':(exclude)k8s/overlays/production/kustomization.yaml'; then
+              echo "Skipping obsolete image promotion: origin/main has newer source changes than $SOURCE_SHA"
               exit 0
             fi
 
-            branch="chore/image-tag-${SOURCE_SHA:0:12}-${RUN_ID}-${RUN_ATTEMPT}-${attempt}"
+            branch="chore/image-tag-$(printf '%.12s' "$SOURCE_SHA")-${RUN_ID}-${RUN_ATTEMPT}-${attempt}"
             git checkout -B "$branch" origin/main
             sed -i "s|newTag:.*|newTag: main-$SOURCE_SHA|" k8s/overlays/production/kustomization.yaml
             if git diff --quiet -- k8s/overlays/production/kustomization.yaml; then
@@ -124,15 +209,19 @@ jobs:
             git add k8s/overlays/production/kustomization.yaml
             git commit -m "chore: update admin-panel image tag to main-$SOURCE_SHA"
             git push origin "$branch"
-            pr_url="$(gh pr create --title "chore: update admin-panel image tag to main-$SOURCE_SHA" \
-              --body "CIによる自動更新 (ビルド元: $SOURCE_SHA)" \
-              --base main --head "$branch")"
-            if gh pr merge "$pr_url" --squash --delete-branch; then
+            # Forgejo 側にも同じブランチを置く (Forgejo API の PR 作成は
+            # Forgejo 上の head ブランチを参照するため)。
+            git push "$forgejo_remote" "$branch" || { echo "Forgejo push failed"; continue; }
+
+            pr_json="$(api POST "/repos/${REPO}/pulls" "{\"base\":\"main\",\"head\":\"${branch}\",\"title\":\"chore: update admin-panel image tag to main-${SOURCE_SHA}\",\"body\":\"CI auto-update ${SOURCE_SHA}\"}")" || { echo "PR create failed"; continue; }
+            pr_num="$(printf '%s' "$pr_json" | sed -n 's/.*"number":\([0-9]*\).*/\1/p' | head -1)"
+            if api POST "/repos/${REPO}/pulls/${pr_num}/merge" '{"Do":"squash","delete_branch_after_merge":true}'; then
               echo "Promoted main-$SOURCE_SHA"
               exit 0
             fi
             echo "Manifest PR merge failed on attempt $attempt; closing stale PR and retrying from latest main"
-            gh pr close "$pr_url" --delete-branch || true
+            api PATCH "/repos/${REPO}/pulls/${pr_num}" '{"state":"closed"}' || true
+            api DELETE "/repos/${REPO}/branches/${branch}" || true
           done
 
           echo "ERROR: manifest promotion failed after conflict recovery"

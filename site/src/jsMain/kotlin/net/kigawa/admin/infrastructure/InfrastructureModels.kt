@@ -156,12 +156,71 @@ data class K8sNodeUsageSeries(
     val memCapacityGiB: Double? = null
 )
 
+/**
+ * サーバー全体(全物理ホスト / 全K8sノード)の集約時系列。
+ * 物理ホストとK8sノードは別層の計測(K8sノードの多くは物理ホスト上のVM)のため、
+ * 合算せず並べて返す。単位はどちらも CPU=コア / メモリ=GiB で揃えている。
+ */
+@Serializable
+data class TotalSeries(
+    val cpuCores: List<ResourceUsagePoint> = emptyList(),
+    val memGiB: List<ResourceUsagePoint> = emptyList(),
+    /** 容量を取得できた対象のみの部分合計。1件も無ければnull。 */
+    val cpuCapacityCores: Double? = null,
+    val memCapacityGiB: Double? = null,
+    /** 集計に使ったホスト/ノードの数 */
+    val memberCount: Int = 0,
+    val memberNames: List<String> = emptyList()
+)
+
 /** /api/infrastructure/resource-usage のレスポンス(issue #132)。 */
 @Serializable
 data class ResourceUsageResponse(
     val rangeMinutes: Int,
     val physicalHosts: Map<String, PhysicalHostUsageSeries> = emptyMap(),
-    val k8sNodes: Map<String, K8sNodeUsageSeries> = emptyMap()
+    val k8sNodes: Map<String, K8sNodeUsageSeries> = emptyMap(),
+    /** ノードごとのホスト実測(node-exporter)。k8sNodes(cAdvisor)とは母集団が違い、
+     * コンテナ外の消費まで含む。取得できなければ空。 */
+    val nodeHosts: Map<String, K8sNodeUsageSeries> = emptyMap(),
+    /** サーバー全体のサマリー(層ごとの合算)。詳細な内訳と同一レスポンスで届く。 */
+    val totals: FleetResourceTotals = FleetResourceTotals()
+)
+
+/**
+ * ノード単位の系列を1つの合計系列へ寄せる。
+ *
+ * いずれも同じ `query_range` の結果なのでタイムスタンプは全ノードで一致し、そのまま合算できる
+ * (欠測の0埋めはしない)。容量は系列が在るノードのみの部分合計。
+ */
+fun aggregateNodeSeries(series: Map<String, K8sNodeUsageSeries>): TotalSeries? {
+    val cpuMembers = series.filter { it.value.cpuCores.isNotEmpty() }
+    val memMembers = series.filter { it.value.memGiB.isNotEmpty() }
+    val active = cpuMembers.keys + memMembers.keys
+    if (active.isEmpty()) return null
+
+    fun sumByTimestamp(points: List<List<ResourceUsagePoint>>): List<ResourceUsagePoint> =
+        points.flatten()
+            .groupBy { it.timestampSeconds }
+            .map { (timestamp, ps) -> ResourceUsagePoint(timestamp, ps.sumOf { it.value }) }
+            .sortedBy { it.timestampSeconds }
+
+    val cpuCaps = cpuMembers.values.mapNotNull { it.cpuCapacityCores }
+    val memCaps = memMembers.values.mapNotNull { it.memCapacityGiB }
+    return TotalSeries(
+        cpuCores = sumByTimestamp(cpuMembers.values.map { it.cpuCores }),
+        memGiB = sumByTimestamp(memMembers.values.map { it.memGiB }),
+        cpuCapacityCores = cpuCaps.sum().takeIf { cpuCaps.isNotEmpty() }?.toDouble(),
+        memCapacityGiB = memCaps.sum().takeIf { memCaps.isNotEmpty() },
+        memberCount = active.size,
+        memberNames = active.sorted()
+    )
+}
+
+/** サーバー全体のリソース使用状況(層ごとの集約)。 */
+@Serializable
+data class FleetResourceTotals(
+    val physicalHosts: TotalSeries? = null,
+    val k8sNodes: TotalSeries? = null
 )
 
 /** グルーピングされた1系列分の集約値(issue #147)。 */
