@@ -71,10 +71,10 @@ git push → main
 
 1. ユーザーが「ログイン」を押し、`KeycloakAuth.kt` が kigawa-net realm(`user.kigawa.net`)の認可エンドポイントへ Authorization Code + PKCE フローでリダイレクト
 2. 認可コードを Token エンドポイントでアクセストークンに交換し、userinfo を取得
-3. userinfo に載るロール(`admin-panel` クライアントの `admin` ロール)の有無で管理者を判定(ロールが無い・取得できない間は非管理者)
+3. userinfo に載るロール(`admin-panel` クライアントの client role: `viewer`/`operator`/`admin`)から表示権限を計算(ロールが無い・取得できない間は権限なし)
 4. 取得成功 → `AuthState.Authenticated` に遷移しダッシュボード表示
 5. エラー時は `AuthState.Error` でエラーメッセージ表示
-6. 画面表示に加え、サーバー側も userinfo のロールで管理者を再判定する(RBAC)
+6. 画面表示は UX 用の出し分けにすぎず、サーバー側はアクセストークンを JWKS で検証(signature・iss・exp・`aud=admin-panel`)し、同じ client role で各 API を認可する(RBAC、issue #183)
 
 ## CI トークンブローカーの観測ログ(issue #227 PR A)
 
