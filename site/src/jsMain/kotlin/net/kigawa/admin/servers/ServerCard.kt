@@ -83,8 +83,10 @@ internal fun ServerCard(
     actions: ServerCardActions,
     /** k8sノードのスロット情報。成立時のみ表示し、未取得・VM系では何も出さない。 */
     slots: HostSlotInventory? = null,
-    /** マウントポイント別ディスク使用率(admin-panel#148)。未取得時は行自体を出さない。 */
+    /** マウントポイント別ディスク使用率(admin-panel#148)。取得前はnull。 */
     diskUsage: List<DiskUsage>? = null,
+    /** ディスク使用率が取得不能(失敗・空)として確定しているか(admin-panel#148)。 */
+    diskUsageUnavailable: Boolean = false,
     /** 未完了のカテゴリ集合("slots"/"diskusage")。物理専用ノードの読み込み中にだけ渡す(issue #166)。 */
     pendingCategories: Set<String> = emptySet(),
     /** ノードごとのCPU/メモリ時系列の表示状態(issue #168)。null=データ未取得等で非表示。 */
@@ -161,12 +163,19 @@ internal fun ServerCard(
                 }
             }
         }
-        // ディスク使用率の取得中表示(issue #166)。仮想ノードではそもそも載せないため出さない。
-        if (diskEntry == null && slots?.virtualized != true && "diskusage" in pendingCategories) {
-            SpanText(
-                "ディスク使用率を読み込み中...",
-                modifier = Modifier.color(Colors.Gray).fontSize(FontSize.Small)
-            )
+        // ディスク使用率の取得中・取得不能表示(issue #166 / admin-panel#148)。
+        // 仮想ノードではそもそも載せないため出さない。取得不能時は0%扱いせず明示する。
+        if (diskEntry == null && slots?.virtualized != true) {
+            when {
+                "diskusage" in pendingCategories -> SpanText(
+                    "ディスク使用率を読み込み中...",
+                    modifier = Modifier.color(Colors.Gray).fontSize(FontSize.Small)
+                )
+                diskUsageUnavailable -> SpanText(
+                    "ディスク使用率: 取得できません",
+                    modifier = Modifier.color(Colors.Gray).fontSize(FontSize.Small)
+                )
+            }
         }
         // ノードごとのCPU/メモリ時系列(issue #168)。ノードの状態・ハードウェア情報と
         // 別セクションへ移動せず一か所で確認できるように、カード内に置いている。
