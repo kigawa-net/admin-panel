@@ -47,6 +47,11 @@ fun mcpAuthErrorBody(code: Int, message: String): String = buildJsonObject {
     }
 }.toString()
 
+/** 任意ステータスの JSON-RPC エラー本文を /mcp 用 JSON として返す。 */
+suspend fun respondMcpRaw(call: ApplicationCall, status: HttpStatusCode, body: String) {
+    call.respondText(body, ContentType.Application.Json, status)
+}
+
 /** /mcp の認証・認可失敗を JSON-RPC エラー本文付きで返す(HTTP ステータスは [status] のまま)。 */
 suspend fun respondMcpAuthError(call: ApplicationCall, status: HttpStatusCode, code: Int, message: String) {
     call.respondText(mcpAuthErrorBody(code, message), ContentType.Application.Json, status)
