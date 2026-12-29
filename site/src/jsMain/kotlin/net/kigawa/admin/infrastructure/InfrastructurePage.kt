@@ -242,6 +242,11 @@ fun InfrastructurePage(accessToken: String, rbac: RbacPermissions, onBack: () ->
                 if ("$nodeName/$section" in completedSections) null else cardCategory
             }.toSet()
 
+    /** 指定K8sノードでディスク使用率の取得が完了したうえで値が無い(失敗・空)か(admin-panel#148)。
+     * 取得前と取得不能を区別し、0%扱いせず「取得できません」と表示するために使う。 */
+    fun nodeDiskUsageUnavailable(nodeName: String): Boolean =
+        "$nodeName/nodediskusage" in completedSections && nodeDiskUsage[nodeName].isNullOrEmpty()
+
     /** 指定ノードへ渡すリソースグラフの表示状態(issue #168)。上部セクションと同じ取得結果を
      * ノード名で紐付ける。取得前はloading=trueでグラフ、取得済みで系列が無いノードは
      * グラフ自体を出さない(カードに無意味なボタンを並べないため)。 */
@@ -613,6 +618,7 @@ fun InfrastructurePage(accessToken: String, rbac: RbacPermissions, onBack: () ->
                             diskUsage = hostDiskUsage[host.name],
                             nodeSlots = nodeSlots,
                             nodeDiskUsage = nodeDiskUsage,
+                            nodeDiskUsageUnavailable = ::nodeDiskUsageUnavailable,
                             nodeUsage = ::nodeUsage,
                             pendingOperations = pendingOperations,
                             httpClient = httpClient,
@@ -641,6 +647,7 @@ fun InfrastructurePage(accessToken: String, rbac: RbacPermissions, onBack: () ->
                                 actions = buildActions(node),
                                 slots = nodeSlots[node.name],
                                 diskUsage = nodeDiskUsage[node.name],
+                                diskUsageUnavailable = nodeDiskUsageUnavailable(node.name),
                                 // ノードごとの時系列グラフ(issue #168)。物理専用ノードも
                                 // VM系ノードと同じ構造でカード内から確認できるようにする。
                                 usage = nodeUsage(node.name),
@@ -764,6 +771,8 @@ private fun HostCard(
     nodeSlots: Map<String, HostSlotInventory> = emptyMap(),
     /** 表示中k8sノードごとのディスク使用率。VM紐付けノードのカード表示に使う。 */
     nodeDiskUsage: Map<String, List<DiskUsage>> = emptyMap(),
+    /** 指定k8sノードでディスク使用率が取得不能として確定しているか(admin-panel#148)。 */
+    nodeDiskUsageUnavailable: (String) -> Boolean = { false },
     /** 表示中k8sノードごとのリソースグラフ表示状態(issue #168)。VM紐付けノードのカードに渡す。 */
     nodeUsage: (String) -> NodeUsageUiState? = { null },
     pendingOperations: Map<String, PendingOperationState>,
@@ -853,6 +862,12 @@ private fun HostCard(
                     "ディスク使用率を読み込み中...",
                     modifier = Modifier.color(Colors.Gray).fontSize(FontSize.Small)
                 )
+            } else {
+                // 取得完了しているのに値もrootfsフォールバックも無い場合は0%扱いせず明示する(#148)。
+                SpanText(
+                    "ディスク使用率: 取得できません",
+                    modifier = Modifier.color(Colors.Gray).fontSize(FontSize.Small)
+                )
             }
             if (details.pveVersion != null || details.kernelVersion != null) {
                 SpanText(
@@ -925,6 +940,7 @@ private fun HostCard(
                             buildActions = buildActions,
                             slots = vm.matchedNode?.let { nodeSlots[it.name] },
                             diskUsage = vm.matchedNode?.let { nodeDiskUsage[it.name] },
+                            diskUsageUnavailable = vm.matchedNode?.let { nodeDiskUsageUnavailable(it.name) } == true,
                             // VMとして動くK8sノードも、対応するカード内で時系列を見られるように(issue #168)
                             usage = vm.matchedNode?.let { nodeUsage(it.name) },
                             canOperateServers = canOperateServers
@@ -945,6 +961,8 @@ private fun VmSection(
     buildActions: (ServerStatus) -> ServerCardActions,
     slots: HostSlotInventory? = null,
     diskUsage: List<DiskUsage>? = null,
+    /** ディスク使用率が取得不能として確定しているか(admin-panel#148)。 */
+    diskUsageUnavailable: Boolean = false,
     /** ノード別のリソースグラフ表示状態(issue #168)。未取得・対象外のときはnull。 */
     usage: NodeUsageUiState? = null,
     /** Cordon/Drain/Pod再起動・電源操作の可否(operator)。 */
@@ -975,6 +993,7 @@ private fun VmSection(
                 actions = buildActions(node),
                 slots = slots,
                 diskUsage = diskUsage,
+                diskUsageUnavailable = diskUsageUnavailable,
                 usage = usage,
                 canOperate = canOperateServers
             )
