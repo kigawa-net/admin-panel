@@ -63,9 +63,9 @@ internal data class ConsoleNavItem(
 
 private val NAV_ITEMS = listOf(
     InternalNavItem("ダッシュボード", "/"),
-    InternalNavItem("ネットワークマップ", "/network-map"),
+    InternalNavItem("ネットワークマップ", "/network-map", permission = PagePermission.VIEW_INFRASTRUCTURE),
     InternalNavItem("ユーザー管理", "/users", permission = PagePermission.MANAGE_USERS),
-    InternalNavItem("組織管理", "/organizations"),
+    InternalNavItem("組織管理", "/organizations", permission = PagePermission.VIEW_INFRASTRUCTURE),
     InternalNavItem("インフラ構成", "/infrastructure", permission = PagePermission.VIEW_INFRASTRUCTURE),
     InternalNavItem("GitHub App", "/github-app", permission = PagePermission.MANAGE_GITHUB_APP)
 )

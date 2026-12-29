@@ -15,7 +15,8 @@ private val TUNNEL_INTERFACE_KEYWORDS = listOf("wg", "wireguard", "tun", "vxlan"
 
 /** 接続がトンネル(WireGuard等)かどうか判定 */
 private fun isTunnelConnection(connection: NetworkConnection): Boolean {
-    val iface = connection.interface?.lowercase() ?: return false
+    // `interface` はKotlinの予約語のため、バッククォートでエスケープして参照する
+    val iface = connection.`interface`?.lowercase() ?: return false
     return TUNNEL_INTERFACE_KEYWORDS.any { iface.contains(it) }
 }
 

@@ -127,17 +127,20 @@ fun DashboardScreen(
                 }
             }
 
-            Card(modifier = Modifier.fillMaxWidth().clickable { onOpenOrganizations() }) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "組織管理",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "組織の作成・メンバー管理を行う(管理者は削除も可能)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            // 組織管理はサーバー側の各APIが viewer 以上を要求するため viewer 以上のみ表示する
+            if (rbac.canViewInfrastructure) {
+                Card(modifier = Modifier.fillMaxWidth().clickable { onOpenOrganizations() }) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "組織管理",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "組織の作成・メンバー管理を行う(管理者は削除も可能)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
