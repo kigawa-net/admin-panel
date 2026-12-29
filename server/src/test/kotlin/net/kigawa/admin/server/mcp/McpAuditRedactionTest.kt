@@ -134,6 +134,7 @@ class McpAuditRedactionTest {
                 application { auditTestModule(probeServer()) }
                 val res = client.post("/mcp") {
                     contentType(ContentType.Application.Json)
+                    header(HttpHeaders.Accept, "application/json, text/event-stream")
                     header(HttpHeaders.Authorization, "Bearer ${viewerToken()}")
                     setBody(
                         """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":$tool,"arguments":$argumentsJson}}"""

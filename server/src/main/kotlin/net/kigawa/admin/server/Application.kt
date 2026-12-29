@@ -47,6 +47,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import net.kigawa.admin.server.mcp.McpServerInstance
 import net.kigawa.admin.server.mcp.mcpEndpoint
+import net.kigawa.admin.server.mcp.mcpProtectedResourceMetadata
 
 /** Internal cluster DNS for the kube-prometheus-stack Prometheus service (see kigawa01/k8s-system). */
 internal val prometheusUrl =
@@ -1242,16 +1243,7 @@ fun Application.module() {
         //
         // Mapではなく専用のデータクラスで返す。MapだとString/Listが混在した
         // 要素の型推定ができず、kotlinx.serializationが500を吐く(実機で確認済み)。
-        get("/.well-known/oauth-protected-resource") {
-            call.respond(
-                ProtectedResourceMetadata(
-                    resource = "https://admin.kigawa.net/mcp",
-                    authorizationServers = listOf("https://user.kigawa.net/realms/kigawa-net"),
-                    scopesSupported = listOf("openid", "profile", "email", "mcp:admin-panel"),
-                    bearerMethodsSupported = listOf("header"),
-                )
-            )
-        }
+        mcpProtectedResourceMetadata()
     }
 }
 

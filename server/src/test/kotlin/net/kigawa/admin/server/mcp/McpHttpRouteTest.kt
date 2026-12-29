@@ -3,6 +3,8 @@ package net.kigawa.admin.server.mcp
 import com.auth0.jwk.Jwk
 import com.auth0.jwk.JwkProvider
 import io.ktor.client.HttpClient
+import io.ktor.client.request.delete
+import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -50,10 +52,37 @@ class McpHttpRouteTest {
     }
 
     private inner class Probe(private val client: HttpClient) {
-        suspend fun post(body: String, token: String?): McpResult {
+        suspend fun post(
+            body: String,
+            token: String?,
+            accept: String? = "application/json, text/event-stream",
+            contentType: ContentType = ContentType.Application.Json,
+            protocolVersion: String? = null
+        ): McpResult {
             val res = client.post("/mcp") {
-                contentType(ContentType.Application.Json)
+                contentType(contentType)
                 setBody(body)
+                if (token != null) header(HttpHeaders.Authorization, "Bearer $token")
+                if (accept != null) header(HttpHeaders.Accept, accept)
+                if (protocolVersion != null) header("MCP-Protocol-Version", protocolVersion)
+            }
+            return McpResult(res.status, res.headers, res.bodyAsText())
+        }
+
+        suspend fun get(token: String?): McpResult {
+            val res = client.get("/mcp") {
+                if (token != null) header(HttpHeaders.Authorization, "Bearer $token")
+            }
+            return McpResult(res.status, res.headers, res.bodyAsText())
+        }
+
+        suspend fun metadata(): McpResult {
+            val res = client.get("/.well-known/oauth-protected-resource")
+            return McpResult(res.status, res.headers, res.bodyAsText())
+        }
+
+        suspend fun delete(token: String?): McpResult {
+            val res = client.delete("/mcp") {
                 if (token != null) header(HttpHeaders.Authorization, "Bearer $token")
             }
             return McpResult(res.status, res.headers, res.bodyAsText())
@@ -128,6 +157,91 @@ class McpHttpRouteTest {
         assertNull(res.json["result"])
     }
 
+    @Test
+    fun protectedResourceMetadataMatchesMcpContract() = withMcp {
+        val result = metadata()
+        assertEquals(HttpStatusCode.OK, result.status, result.bodyText)
+        assertEquals("https://admin.kigawa.net/mcp", result.json.str("resource"))
+        val authServers = result.json.getValue("authorization_servers")
+            .let { (it as kotlinx.serialization.json.JsonArray).map { v -> v.jsonPrimitive.content } }
+        assertEquals(listOf("https://user.kigawa.net/realms/kigawa-net"), authServers)
+        val scopes = result.json.getValue("scopes_supported")
+            .let { (it as kotlinx.serialization.json.JsonArray).map { v -> v.jsonPrimitive.content } }
+        assertTrue(scopes.contains("mcp:admin-panel"))
+        val bearer = result.json.getValue("bearer_methods_supported")
+            .let { (it as kotlinx.serialization.json.JsonArray).map { v -> v.jsonPrimitive.content } }
+        assertEquals(listOf("header"), bearer)
+    }
+
+    @Test
+    fun getAndDeleteMcpAreExplicit405WithAllowPost() = withMcp {
+        val getRes = get(viewerToken())
+        assertEquals(HttpStatusCode.MethodNotAllowed, getRes.status, getRes.bodyText)
+        assertEquals("POST", getRes.headers[HttpHeaders.Allow])
+        assertEquals("2.0", getRes.json.str("jsonrpc"))
+
+        val delRes = delete(viewerToken())
+        assertEquals(HttpStatusCode.MethodNotAllowed, delRes.status, delRes.bodyText)
+        assertEquals("POST", delRes.headers[HttpHeaders.Allow])
+    }
+
+    @Test
+    fun nonJsonContentTypeIsRejectedWith415() = withMcp {
+        val res = post(
+            """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""",
+            viewerToken(),
+            contentType = ContentType.Text.Plain
+        )
+        assertEquals(HttpStatusCode.UnsupportedMediaType, res.status, res.bodyText)
+        assertEquals("2.0", res.json.str("jsonrpc"))
+    }
+
+    @Test
+    fun missingOrWrongAcceptIsRejectedWith406() = withMcp {
+        val missing = post("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""", viewerToken(), accept = null)
+        assertEquals(HttpStatusCode.NotAcceptable, missing.status, missing.bodyText)
+
+        val wrong = post(
+            """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""",
+            viewerToken(),
+            accept = "application/json"
+        )
+        assertEquals(HttpStatusCode.NotAcceptable, wrong.status, wrong.bodyText)
+    }
+
+    @Test
+    fun supportedProtocolVersionHeaderIsAcceptedAndOthersRejected() = withMcp {
+        val ok = post(
+            """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""",
+            viewerToken(),
+            protocolVersion = "2025-06-18"
+        )
+        assertEquals(HttpStatusCode.OK, ok.status, ok.bodyText)
+
+        val bad = post(
+            """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""",
+            viewerToken(),
+            protocolVersion = "2024-11-05"
+        )
+        assertEquals(HttpStatusCode.BadRequest, bad.status, bad.bodyText)
+        assertEquals(-32600, bad.json.getValue("error").jsonObject["code"]?.jsonPrimitive?.int)
+    }
+
+    @Test
+    fun invalidJsonIsRejectedWith400ParseError() = withMcp {
+        val res = post("""{"jsonrpc":"2.0","id":1,""", viewerToken())
+        assertEquals(HttpStatusCode.BadRequest, res.status, res.bodyText)
+        assertEquals(-32700, res.json.getValue("error").jsonObject["code"]?.jsonPrimitive?.int)
+        assertEquals(JsonNull, res.json["id"])
+    }
+
+    @Test
+    fun invalidJsonRpcVersionIsRejectedWith400() = withMcp {
+        val res = post("""{"jsonrpc":"1.0","id":1,"method":"tools/list"}""", viewerToken())
+        assertEquals(HttpStatusCode.BadRequest, res.status, res.bodyText)
+        assertEquals(-32600, res.json.getValue("error").jsonObject["code"]?.jsonPrimitive?.int)
+    }
+
     private fun Application.mcpTestModule() {
         // 本番(Application.kt)のグローバル ContentNegotiation と同じ設定
         install(ContentNegotiation) {
@@ -140,6 +254,7 @@ class McpHttpRouteTest {
             mcpJwt(testConfig(), StaticJwkProvider(tokens.jwk(tokens.kid)))
         }
         routing {
+            mcpProtectedResourceMetadata()
             authenticate("mcp") {
                 mcpEndpoint(McpServer())
             }
