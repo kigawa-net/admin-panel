@@ -80,14 +80,19 @@ fun App(authProvider: KeycloakAuthProvider) {
                 } else {
                     currentScreen = AppScreen.Dashboard
                 }
-                AppScreen.Organizations -> OrganizationScreen(
-                    accessToken = state.accessToken,
-                    rbac = rbac,
-                    onBack = { currentScreen = AppScreen.Dashboard }
-                )
+                AppScreen.Organizations -> if (rbac.canViewInfrastructure) {
+                    OrganizationScreen(
+                        accessToken = state.accessToken,
+                        rbac = rbac,
+                        onBack = { currentScreen = AppScreen.Dashboard }
+                    )
+                } else {
+                    currentScreen = AppScreen.Dashboard
+                }
                 AppScreen.Infrastructure -> if (rbac.canViewInfrastructure) {
                     InfrastructureScreen(
                         accessToken = state.accessToken,
+                        rbac = rbac,
                         onBack = { currentScreen = AppScreen.Dashboard }
                     )
                 } else {

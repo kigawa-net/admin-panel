@@ -64,7 +64,9 @@ internal data class ServerCardActions(
 internal fun ServerCard(
     server: ServerStatus,
     pendingOperation: PendingOperation?,
-    actions: ServerCardActions
+    actions: ServerCardActions,
+    // 操作ボタンの表示制御(operator以上)。UX用で、最終的な認可はサーバー側のRBACが行う。
+    canOperate: Boolean = true
 ) {
     val onCordon = actions.onCordon
     val onUncordon = actions.onUncordon
@@ -122,7 +124,7 @@ internal fun ServerCard(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val actionsEnabled = pendingOperation == null
+                val actionsEnabled = pendingOperation == null && canOperate
                 if (server.schedulable) {
                     OutlinedButton(onClick = onCordon, enabled = actionsEnabled) { Text("Cordon") }
                 } else {
@@ -135,10 +137,10 @@ internal fun ServerCard(
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(onClick = onShutdown, enabled = pendingOperation == null) {
+                OutlinedButton(onClick = onShutdown, enabled = pendingOperation == null && canOperate) {
                     Text("シャットダウン", color = MaterialTheme.colorScheme.error)
                 }
-                OutlinedButton(onClick = onReboot, enabled = pendingOperation == null) {
+                OutlinedButton(onClick = onReboot, enabled = pendingOperation == null && canOperate) {
                     Text("再起動", color = MaterialTheme.colorScheme.error)
                 }
             }
@@ -210,6 +212,8 @@ internal fun PodListDialog(
     accessToken: String,
     httpClient: io.ktor.client.HttpClient,
     onDismiss: () -> Unit,
+    // Pod再起動(削除)は operator 以上の表示制御(UX用。境界はサーバー側)
+    canOperate: Boolean = true,
     onRequestDeletePod: (PodSummary) -> Unit
 ) {
     var pods by remember { mutableStateOf<List<PodSummary>?>(null) }
@@ -242,7 +246,7 @@ internal fun PodListDialog(
                                 Text("${pod.namespace}/${pod.name}", style = MaterialTheme.typography.bodyMedium)
                                 Text(pod.ownerKind, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            TextButton(onClick = { onRequestDeletePod(pod) }) {
+                            TextButton(onClick = { onRequestDeletePod(pod) }, enabled = canOperate) {
                                 Text("再起動")
                             }
                         }

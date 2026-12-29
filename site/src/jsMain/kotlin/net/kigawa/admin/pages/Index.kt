@@ -20,7 +20,6 @@ import com.varabyte.kobweb.core.rememberPageContext
 import com.varabyte.kobweb.silk.components.forms.Button
 import com.varabyte.kobweb.silk.components.text.SpanText
 import net.kigawa.admin.auth.AuthGuard
-import net.kigawa.admin.auth.PagePermission
 import net.kigawa.admin.auth.RbacPermissions
 import net.kigawa.admin.layout.AppShell
 import kotlinx.browser.localStorage
@@ -30,8 +29,10 @@ import org.jetbrains.compose.web.css.*
 @Composable
 fun HomePage() {
     val ctx = rememberPageContext()
-    // ダッシュボードは viewer 以上を要求(issue #183)
-    AuthGuard(requirePermission = PagePermission.VIEW_INFRASTRUCTURE) { state, logout, provider ->
+    // ダッシュボード(/)はログイン済みなら誰でも開ける。ロール未付与のユーザーでも
+    // ここからログアウト・アカウント切替えに到達できるようにするため、ページ自体の
+    // 権限チェックは置かず、権限が必要なカードを rbac で出し分ける(issue #183)。
+    AuthGuard { state, logout, provider ->
         var currentOrgId by remember { mutableStateOf<String?>(localStorage.getItem("selectedOrgId")) }
         val onOrgChange: (String?) -> Unit = { orgId ->
             currentOrgId = orgId
@@ -126,44 +127,47 @@ private fun DashboardPage(
                 StatCard("Roles", "0")
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.px)
-                    .backgroundColor(Colors.White)
-                    .borderRadius(8.px)
-                    .boxShadow(offsetX = 0.px, offsetY = 2.px, blurRadius = 8.px, color = rgba(0, 0, 0, 0.08))
-                    .onClick { onOpenNetworkMap() }
-                    .cursor(Cursor.Pointer)
-            ) {
-                SpanText(
-                    "ネットワークマップ",
-                    modifier = Modifier.fontWeight(FontWeight.Bold).fontSize(FontSize.Medium)
-                )
-                SpanText(
-                    "kigawa-net の機器構成を図で確認する",
-                    modifier = Modifier.color(Colors.Gray)
-                )
-            }
+            // 閲覧系カード(サーバー側は viewer 以上を要求)は viewer 以上のみ表示する
+            if (rbac.canViewInfrastructure) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.px)
+                        .backgroundColor(Colors.White)
+                        .borderRadius(8.px)
+                        .boxShadow(offsetX = 0.px, offsetY = 2.px, blurRadius = 8.px, color = rgba(0, 0, 0, 0.08))
+                        .onClick { onOpenNetworkMap() }
+                        .cursor(Cursor.Pointer)
+                ) {
+                    SpanText(
+                        "ネットワークマップ",
+                        modifier = Modifier.fontWeight(FontWeight.Bold).fontSize(FontSize.Medium)
+                    )
+                    SpanText(
+                        "kigawa-net の機器構成を図で確認する",
+                        modifier = Modifier.color(Colors.Gray)
+                    )
+                }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.px)
-                    .backgroundColor(Colors.White)
-                    .borderRadius(8.px)
-                    .boxShadow(offsetX = 0.px, offsetY = 2.px, blurRadius = 8.px, color = rgba(0, 0, 0, 0.08))
-                    .onClick { onOpenOrganizations() }
-                    .cursor(Cursor.Pointer)
-            ) {
-                SpanText(
-                    "組織管理",
-                    modifier = Modifier.fontWeight(FontWeight.Bold).fontSize(FontSize.Medium)
-                )
-                SpanText(
-                    "組織の作成・メンバー管理を行う(管理者は削除も可能)",
-                    modifier = Modifier.color(Colors.Gray)
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.px)
+                        .backgroundColor(Colors.White)
+                        .borderRadius(8.px)
+                        .boxShadow(offsetX = 0.px, offsetY = 2.px, blurRadius = 8.px, color = rgba(0, 0, 0, 0.08))
+                        .onClick { onOpenOrganizations() }
+                        .cursor(Cursor.Pointer)
+                ) {
+                    SpanText(
+                        "組織管理",
+                        modifier = Modifier.fontWeight(FontWeight.Bold).fontSize(FontSize.Medium)
+                    )
+                    SpanText(
+                        "組織の作成・メンバー管理を行う(管理者は削除も可能)",
+                        modifier = Modifier.color(Colors.Gray)
+                    )
+                }
             }
 
             // 権限カードは権限のあるユーザーだけ表示する(表示制御はUX用。

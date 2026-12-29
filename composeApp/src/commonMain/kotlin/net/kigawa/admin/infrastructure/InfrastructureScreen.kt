@@ -38,6 +38,7 @@ import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import net.kigawa.admin.auth.RbacPermissions
 import net.kigawa.admin.auth.createHttpClient
 import net.kigawa.admin.common.ErrorStateWithRetry
 import net.kigawa.admin.servers.ActionResult
@@ -67,7 +68,7 @@ private sealed class InfrastructureUiState {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InfrastructureScreen(accessToken: String, onBack: () -> Unit) {
+fun InfrastructureScreen(accessToken: String, rbac: RbacPermissions, onBack: () -> Unit) {
     var state by remember { mutableStateOf<InfrastructureUiState>(InfrastructureUiState.Loading) }
     // ホスト一覧(/api/infrastructure)より後から、VM/ディスク/PCIの詳細
     // (/api/infrastructure/details)を非同期に読み込む。読み込み中はnullのままにし、
@@ -254,7 +255,9 @@ fun InfrastructureScreen(accessToken: String, onBack: () -> Unit) {
                                     host = host,
                                     details = currentDetails?.hostDetails?.get(host.name),
                                     pendingOperations = pendingOperations,
-                                    buildActions = ::buildActions
+                                    buildActions = ::buildActions,
+                                    // 操作ボタンは operator 以上の表示制御(UX用。境界はサーバー側)
+                                    canOperateServers = rbac.canOperateServers
                                 )
                             }
                             if (currentDetails == null) {
@@ -278,7 +281,8 @@ fun InfrastructureScreen(accessToken: String, onBack: () -> Unit) {
                                     ServerCard(
                                         server = node,
                                         pendingOperation = pendingOperations[node.id],
-                                        actions = buildActions(node)
+                                        actions = buildActions(node),
+                                        canOperate = rbac.canOperateServers
                                     )
                                 }
                             }
@@ -314,6 +318,7 @@ fun InfrastructureScreen(accessToken: String, onBack: () -> Unit) {
                     server = node,
                     accessToken = accessToken,
                     httpClient = httpClient,
+                    canOperate = rbac.canOperateServers,
                     onDismiss = { podListNode = null },
                     onRequestDeletePod = { pod ->
                         pendingConfirmation = PendingConfirmation(
@@ -360,7 +365,8 @@ private fun HostCard(
     host: InfraHost,
     details: InfraHostDetails?,
     pendingOperations: Map<String, PendingOperation>,
-    buildActions: (ServerStatus) -> ServerCardActions
+    buildActions: (ServerStatus) -> ServerCardActions,
+    canOperateServers: Boolean
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -455,7 +461,8 @@ private fun HostCard(
                             VmSection(
                                 vm = vm,
                                 pendingOperation = vm.matchedNode?.let { pendingOperations[it.id] },
-                                buildActions = buildActions
+                                buildActions = buildActions,
+                                canOperate = canOperateServers
                             )
                         }
                     }
@@ -469,7 +476,8 @@ private fun HostCard(
 private fun VmSection(
     vm: InfraVm,
     pendingOperation: PendingOperation?,
-    buildActions: (ServerStatus) -> ServerCardActions
+    buildActions: (ServerStatus) -> ServerCardActions,
+    canOperate: Boolean
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(8.dp),
@@ -489,7 +497,8 @@ private fun VmSection(
             ServerCard(
                 server = node,
                 pendingOperation = pendingOperation,
-                actions = buildActions(node)
+                actions = buildActions(node),
+                canOperate = canOperate
             )
         }
     }
